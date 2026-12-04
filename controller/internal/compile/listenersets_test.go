@@ -262,6 +262,7 @@ func TestListenerSetCertificatesNeedTheirOwnGrant(t *testing.T) {
 		t.Errorf("not granted: %+v", st)
 	}
 	assertListeners(t, out.Listeners, []*gwv1alpha1.Listener{
-		{Name: "443", Port: 443, Protocol: gwv1alpha1.Protocol_PROTOCOL_HTTPS, CertNames: []string{"certs/shared"}},
+		{Name: "443", Port: 443, Protocol: gwv1alpha1.Protocol_PROTOCOL_HTTPS, CertNames: []string{"certs/shared"},
+			Hostnames: []string{"a.example.com", "gw.example.com"}},
 	})
 }

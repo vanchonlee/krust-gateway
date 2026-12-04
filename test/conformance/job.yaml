@@ -35,3 +35,7 @@ spec:
         - -conformance-profiles=GATEWAY-HTTP,GATEWAY-GRPC,GATEWAY-TLS,GATEWAY-TCP,GATEWAY-UDP
         - -supported-features=FEATURES
         - -cleanup-base-resources=false
+        # GatewayStaticAddresses: an IP no Service uses (kube-proxy serves an
+        # externalIP whatever it is), and kind's kube-dns cluster IP.
+        - -usable-address=172.18.255.200
+        - -unusable-address=10.96.0.10

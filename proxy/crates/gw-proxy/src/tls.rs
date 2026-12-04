@@ -123,8 +123,16 @@ pub struct SniCerts {
     pub store: Arc<ArcSwap<CertStore>>,
 }
 
+/// The SNI of a downstream handshake, kept in the connection's TLS digest
+/// for the 421 check (see `Config::misdirected`).
+pub struct Sni(pub String);
+
 #[async_trait]
 impl TlsAccept for SniCerts {
+    async fn handshake_complete_callback(&self, ssl: &TlsRef) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
+        Some(Arc::new(Sni(ssl.servername(NameType::HOST_NAME)?.to_owned())))
+    }
+
     async fn certificate_callback(&self, ssl: &mut TlsRef) {
         let store = self.store.load();
         let sni = ssl.servername(NameType::HOST_NAME).map(str::to_owned);

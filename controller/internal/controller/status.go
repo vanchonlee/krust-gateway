@@ -125,6 +125,16 @@ func gatewayStatus(gw *gwv1.Gateway, out compile.Output, dep *appsv1.Deployment,
 	} else {
 		setCondition(&st.Conditions, string(gwv1.GatewayConditionProgrammed), false, string(gwv1.GatewayReasonPending), "waiting for the proxy", gen)
 	}
+	// ResolvedRefs covers the Gateway's own references; listener ones are
+	// on the listeners. Only the backend client certificate is one.
+	switch {
+	case out.BackendClientCert != nil:
+		setCondition(&st.Conditions, string(gwv1.GatewayConditionResolvedRefs), false, string(out.BackendClientCert.Reason), out.BackendClientCert.Message, gen)
+	case gw.Spec.TLS != nil && gw.Spec.TLS.Backend != nil && gw.Spec.TLS.Backend.ClientCertificateRef != nil:
+		setCondition(&st.Conditions, string(gwv1.GatewayConditionResolvedRefs), true, string(gwv1.GatewayReasonResolvedRefs), "", gen)
+	default:
+		meta.RemoveStatusCondition(&st.Conditions, string(gwv1.GatewayConditionResolvedRefs))
+	}
 	if out.InsecureFrontend {
 		setCondition(&st.Conditions, string(gwv1.GatewayConditionInsecureFrontendValidationMode), true,
 			string(gwv1.GatewayReasonConfigurationChanged), "a port accepts clients without a valid certificate (AllowInsecureFallback)", gen)

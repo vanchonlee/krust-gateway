@@ -36,7 +36,7 @@ func provisioned(t *testing.T, ca []byte) (*corev1.ServiceAccount, *appsv1.Deplo
 		ProxyPullSecrets: []string{"ghcr"},
 	}
 	listeners := []*gwv1alpha1.Listener{{Name: "http", Port: 80, Protocol: gwv1alpha1.Protocol_PROTOCOL_HTTP}}
-	dep, _, err := r.provision(context.Background(), gw, listeners)
+	dep, _, err := r.provision(context.Background(), gw, listeners, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

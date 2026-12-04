@@ -47,6 +47,10 @@ message Listener {
   // Client certificate validation (Gateway spec.tls.frontend) for this port.
   // Absent means clients are not asked for a certificate.
   ClientValidation client_validation = 5;
+  // HTTPS only: the hostname of every listener merged into this port, "*"
+  // for one without a hostname. A request whose Host header selects another
+  // listener than its TLS SNI is answered 421 (Misdirected Request).
+  repeated string hostnames = 6;
 }
 
 enum Protocol {

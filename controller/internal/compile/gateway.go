@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"google.golang.org/protobuf/proto"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -53,6 +54,10 @@ type Output struct {
 	// InsecureFrontend is true when some HTTPS port accepts clients without
 	// a valid certificate (the InsecureFrontendValidationMode condition).
 	InsecureFrontend bool
+	// BackendClientCert is why the Gateway's backend client certificate
+	// (spec.tls.backend) is not used, for its ResolvedRefs condition; nil
+	// when it is used or none is configured.
+	BackendClientCert *GatewayProblem
 
 	// ListenerStatuses has one entry per Gateway listener, in spec order.
 	ListenerStatuses []ListenerStatus
@@ -328,8 +333,20 @@ func Compile(in Input) Output {
 	out.HTTPRouteTables = httpTables(served, entries)
 	out.TLSRouteTables = tlsTables(servedTLS, tlsEntries)
 	out.L4RouteTables = l4Tables(servedL4, l4Entries)
+	clientCert, problem := backendClientCert(gw, grants, in.Secrets)
+	out.BackendClientCert = problem
 	for _, name := range slices.Sorted(maps.Keys(backends)) {
-		out.Backends = append(out.Backends, backends[name])
+		b := backends[name]
+		if clientCert != nil && b.Tls != nil {
+			// Policies are shared by backends; each gets its own copy.
+			b.Tls = proto.Clone(b.Tls).(*gwv1alpha1.BackendTls)
+			b.Tls.ClientCertName = clientCert.Name
+		}
+		out.Backends = append(out.Backends, b)
+	}
+	if clientCert != nil && !slices.ContainsFunc(out.Certs, func(c *gwv1alpha1.Cert) bool { return c.Name == clientCert.Name }) {
+		out.Certs = append(out.Certs, clientCert)
+		slices.SortFunc(out.Certs, func(a, b *gwv1alpha1.Cert) int { return cmp.Compare(a.Name, b.Name) })
 	}
 	return out
 }

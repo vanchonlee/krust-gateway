@@ -9,6 +9,8 @@
 //!   when the handshake completes (see [`san_verdict`]).
 //! - A policy whose CA does not resolve makes requests answer 500; nothing
 //!   is sent to the backend.
+//! - The Gateway's backend client certificate (`spec.tls.backend`), when it
+//!   has one, is presented to the backend.
 
 use std::any::Any;
 use std::collections::HashMap;
@@ -18,12 +20,14 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use gw_model::v1alpha1::subject_alt_name::Kind as SanKind;
-use gw_model::v1alpha1::{Backend, BackendTls};
+use gw_model::v1alpha1::{Backend, BackendTls, Cert};
 use log::warn;
 use pingora::protocols::tls::{HandshakeCompleteHook, SslDigest};
 use pingora::upstreams::peer::HttpPeer;
 use pingora::protocols::tls::TlsRef;
+use pingora::tls::pkey::PKey;
 use pingora::tls::x509::X509;
+use pingora::utils::tls::CertKey;
 
 /// How to reach one backend.
 pub enum UpstreamTls {
@@ -39,6 +43,8 @@ pub struct TlsSettings {
     pub ca: Option<Arc<Box<[X509]>>>,
     /// Set when the policy lists subjectAltNames.
     pub san_hook: Option<HandshakeCompleteHook>,
+    /// The client certificate presented to the backend.
+    pub client_cert: Option<Arc<CertKey>>,
     /// Keeps the connection pools of different policies apart: Pingora's
     /// pool key covers the SNI but not the CA or the SANs.
     pub group_key: u64,
@@ -55,6 +61,7 @@ impl TlsSettings {
         o.verify_hostname = self.san_hook.is_none();
         o.ca = self.ca.clone();
         o.upstream_tls_handshake_complete_hook = self.san_hook.clone();
+        peer.client_cert_key = self.client_cert.clone();
         peer.group_key = self.group_key;
         peer
     }
@@ -74,11 +81,15 @@ pub struct UpstreamTlsStore {
 }
 
 impl UpstreamTlsStore {
-    pub fn new(backends: &[Backend]) -> Self {
+    pub fn new(backends: &[Backend], certs: &[Cert]) -> Self {
+        let mut client_certs: HashMap<&str, Option<Arc<CertKey>>> = HashMap::new();
         let mut by_backend = HashMap::new();
         for b in backends {
             if let Some(tls) = &b.tls {
-                by_backend.insert(b.name.clone(), settings(&b.name, tls));
+                let client = (!tls.client_cert_name.is_empty())
+                    .then(|| client_certs.entry(&tls.client_cert_name).or_insert_with(|| client_cert(&tls.client_cert_name, certs)).clone())
+                    .flatten();
+                by_backend.insert(b.name.clone(), settings(&b.name, tls, client));
             }
         }
         Self { by_backend }
@@ -90,7 +101,30 @@ impl UpstreamTlsStore {
     }
 }
 
-fn settings(backend: &str, tls: &BackendTls) -> UpstreamTls {
+/// Parses a client certificate. One that is missing or does not parse is
+/// left out: the backend then sees no certificate and may refuse the
+/// handshake, which the controller has already ruled out by checking it.
+fn client_cert(name: &str, certs: &[Cert]) -> Option<Arc<CertKey>> {
+    let Some(c) = certs.iter().find(|c| c.name == name) else {
+        warn!("backend client certificate {name}: the controller sent no such cert");
+        return None;
+    };
+    let parsed = X509::stack_from_pem(&c.cert_chain_pem)
+        .and_then(|chain| Ok((chain, PKey::private_key_from_pem(&c.private_key_pem)?)));
+    match parsed {
+        Ok((chain, key)) if !chain.is_empty() => Some(Arc::new(CertKey::new(chain, key))),
+        Ok(_) => {
+            warn!("backend client certificate {name}: no certificate in the chain");
+            None
+        }
+        Err(e) => {
+            warn!("backend client certificate {name}: {e}");
+            None
+        }
+    }
+}
+
+fn settings(backend: &str, tls: &BackendTls, client_cert: Option<Arc<CertKey>>) -> UpstreamTls {
     let ca = if !tls.ca_bundle_pem.is_empty() {
         match X509::stack_from_pem(&tls.ca_bundle_pem) {
             Ok(certs) if !certs.is_empty() => Some(Arc::new(certs.into_boxed_slice())),
@@ -130,11 +164,11 @@ fn settings(backend: &str, tls: &BackendTls) -> UpstreamTls {
         }))
     };
     let mut h = DefaultHasher::new();
-    (backend, &tls.sni, &tls.ca_bundle_pem, tls.system_roots).hash(&mut h);
+    (backend, &tls.sni, &tls.ca_bundle_pem, tls.system_roots, &tls.client_cert_name).hash(&mut h);
     for s in &tls.subject_alt_names {
         format!("{:?}", s.kind).hash(&mut h);
     }
-    UpstreamTls::Tls(Arc::new(TlsSettings { sni: tls.sni.clone(), ca, san_hook, group_key: h.finish() }))
+    UpstreamTls::Tls(Arc::new(TlsSettings { sni: tls.sni.clone(), ca, san_hook, client_cert, group_key: h.finish() }))
 }
 
 /// One name the backend certificate may carry.
@@ -206,6 +240,7 @@ mod tests {
     }
 
     const CA: &[u8] = include_bytes!("../testdata/cert.pem");
+    const KEY: &[u8] = include_bytes!("../testdata/key.pem");
 
     fn backend(tls: BackendTls) -> Backend {
         Backend { name: "ns/svc:443".into(), tls: Some(tls), ..Default::default() }
@@ -216,7 +251,7 @@ mod tests {
         let store = UpstreamTlsStore::new(&[
             backend(BackendTls { sni: "a.example".into(), ca_bundle_pem: CA.to_vec(), ..Default::default() }),
             Backend { name: "ns/plain:80".into(), ..Default::default() },
-        ]);
+        ], &[]);
         let Some(UpstreamTls::Tls(t)) = store.get("ns/svc:443") else { panic!("not TLS") };
         assert_eq!(t.sni, "a.example");
         assert_eq!(t.ca.as_ref().map(|c| c.len()), Some(1));
@@ -229,9 +264,24 @@ mod tests {
             subject_alt_names: vec![SubjectAltName { kind: Some(SanKind::Uri("spiffe://x".into())) }],
             ..Default::default()
         };
-        let store = UpstreamTlsStore::new(&[backend(with_sans)]);
+        let store = UpstreamTlsStore::new(&[backend(with_sans)], &[]);
         let Some(UpstreamTls::Tls(t)) = store.get("ns/svc:443") else { panic!("not TLS") };
         assert!(t.ca.is_none() && t.san_hook.is_some());
+    }
+
+    #[test]
+    fn client_certificate_is_presented() {
+        let cert = Cert { name: "ns/client".into(), cert_chain_pem: CA.to_vec(), private_key_pem: KEY.to_vec(), ..Default::default() };
+        let tls = |name: &str| BackendTls { sni: "a.example".into(), system_roots: true, client_cert_name: name.into(), ..Default::default() };
+        let store = UpstreamTlsStore::new(&[backend(tls("ns/client"))], std::slice::from_ref(&cert));
+        let Some(UpstreamTls::Tls(t)) = store.get("ns/svc:443") else { panic!("not TLS") };
+        assert!(t.client_cert.is_some());
+        assert!(t.peer("127.0.0.1:443".parse().unwrap()).client_cert_key.is_some());
+
+        // A name the controller sent no Cert for: no certificate, not a crash.
+        let store = UpstreamTlsStore::new(&[backend(tls("ns/missing"))], &[cert]);
+        let Some(UpstreamTls::Tls(t)) = store.get("ns/svc:443") else { panic!("not TLS") };
+        assert!(t.client_cert.is_none());
     }
 
     #[test]
@@ -241,7 +291,7 @@ mod tests {
             BackendTls { sni: "a".into(), ca_bundle_pem: b"junk".to_vec(), ..Default::default() },
             BackendTls { sni: "".into(), system_roots: true, ..Default::default() },
         ] {
-            let store = UpstreamTlsStore::new(&[backend(tls)]);
+            let store = UpstreamTlsStore::new(&[backend(tls)], &[]);
             assert!(matches!(store.get("ns/svc:443"), Some(UpstreamTls::Unusable)));
         }
     }

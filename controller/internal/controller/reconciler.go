@@ -204,6 +204,27 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 		if !classes[string(gw.Spec.GatewayClassName)] || !gw.DeletionTimestamp.IsZero() {
 			continue
 		}
+		// A Gateway that is not accepted as a whole is not served: its
+		// proxies, if any, get an empty configuration.
+		plan := planAddresses(gw, services.Items)
+		reason, msg := gwv1.GatewayReasonInvalidParameters, invalidParameters(gw)
+		if msg == "" {
+			reason, msg = gwv1.GatewayReasonUnsupportedAddress, plan.unsupported
+		}
+		if msg != "" {
+			if err := Publish(r.Cache, gw.Namespace+"/"+gw.Name, compile.Output{}, nil); err != nil {
+				errs = append(errs, err)
+			}
+			status := *gw.Status.DeepCopy()
+			rejectGateway(&status, gw, reason, msg)
+			if !equality.Semantic.DeepEqual(status, gw.Status) {
+				gw.Status = status
+				if err := retryable(r.Status().Update(ctx, gw), &requeue); err != nil {
+					errs = append(errs, fmt.Errorf("gateway %s/%s status: %w", gw.Namespace, gw.Name, err))
+				}
+			}
+			continue
+		}
 		gin := in
 		gin.Gateway = gw
 		out := compile.Compile(gin)
@@ -234,7 +255,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 		var dep *appsv1.Deployment
 		var svc *corev1.Service
 		if len(out.Listeners) > 0 {
-			dep, svc, err = r.provision(ctx, gw, out.Listeners)
+			dep, svc, err = r.provision(ctx, gw, out.Listeners, plan.static)
+			if len(plan.static) > 0 && (apierrors.IsInvalid(err) || apierrors.IsForbidden(err)) {
+				// The API server refused the static addresses, e.g.
+				// externalIPs denied by an admission policy.
+				plan.unusable, plan.static, err = err.Error(), nil, nil
+			}
 			if err := retryable(err, &requeue); err != nil {
 				errs = append(errs, err)
 			}
@@ -244,6 +270,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 			setStatus[k] = listenerSetResult{status: v, ready: ready}
 		}
 		status := gatewayStatus(gw, out, dep, svc, r.Kinds.ListenerSet)
+		applyAddresses(&status, gw, plan, ready)
 		if !equality.Semantic.DeepEqual(status, gw.Status) {
 			gw.Status = status
 			if err := retryable(r.Status().Update(ctx, gw), &requeue); err != nil {

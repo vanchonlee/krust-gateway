@@ -42,7 +42,8 @@ func TestListenersMergeByPortAndSortCerts(t *testing.T) {
 
 	want := []*gwv1alpha1.Listener{
 		{Name: "80", Port: 80, Protocol: gwv1alpha1.Protocol_PROTOCOL_HTTP},
-		{Name: "443", Port: 443, Protocol: gwv1alpha1.Protocol_PROTOCOL_HTTPS, CertNames: []string{"web/a-cert", "web/b-cert"}},
+		{Name: "443", Port: 443, Protocol: gwv1alpha1.Protocol_PROTOCOL_HTTPS, CertNames: []string{"web/a-cert", "web/b-cert"},
+			Hostnames: []string{"a.example.com", "b.example.com"}},
 	}
 	assertListeners(t, got.Listeners, want)
 	for _, st := range got.Statuses {
@@ -62,7 +63,7 @@ func TestConflictingListenersAreAllLeftOut(t *testing.T) {
 	), nil, Grants{}, testSecrets)
 
 	assertListeners(t, got.Listeners, []*gwv1alpha1.Listener{
-		{Name: "443", Port: 443, Protocol: gwv1alpha1.Protocol_PROTOCOL_HTTPS, CertNames: []string{"web/c"}},
+		{Name: "443", Port: 443, Protocol: gwv1alpha1.Protocol_PROTOCOL_HTTPS, CertNames: []string{"web/c"}, Hostnames: []string{"other.example.com"}},
 	})
 	wantReason := map[gwv1.SectionName]gwv1.ListenerConditionReason{
 		"http":      gwv1.ListenerReasonProtocolConflict,
@@ -90,7 +91,7 @@ func TestCertificateRefsOutsideTheNamespaceAreRefused(t *testing.T) {
 	), nil, Grants{}, testSecrets)
 
 	assertListeners(t, got.Listeners, []*gwv1alpha1.Listener{
-		{Name: "443", Port: 443, Protocol: gwv1alpha1.Protocol_PROTOCOL_HTTPS, CertNames: []string{"web/own"}},
+		{Name: "443", Port: 443, Protocol: gwv1alpha1.Protocol_PROTOCOL_HTTPS, CertNames: []string{"web/own"}, Hostnames: []string{"a.example.com"}},
 	})
 	for _, st := range got.Statuses {
 		if len(st.Problems) != 1 || st.Problems[0].Reason != gwv1.ListenerReasonRefNotPermitted {

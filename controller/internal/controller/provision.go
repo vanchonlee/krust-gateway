@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 
@@ -68,9 +69,38 @@ func portProtocol(l *gwv1alpha1.Listener) corev1.Protocol {
 	return corev1.ProtocolTCP
 }
 
-// proxyLabels go on every object made for a Gateway's proxies.
+// proxyLabels select a Gateway's proxies.
 func proxyLabels(gw *gwv1.Gateway) map[string]string {
 	return map[string]string{gatewayLabel: gatewayLabelValue(gw.Name), "app.kubernetes.io/name": "gw-proxy"}
+}
+
+// objectLabels go on every object made for a Gateway's proxies: the
+// Gateway's spec.infrastructure.labels, then proxyLabels, which win.
+func objectLabels(gw *gwv1.Gateway) map[string]string {
+	out := map[string]string{}
+	if gw.Spec.Infrastructure != nil {
+		for k, v := range gw.Spec.Infrastructure.Labels {
+			out[string(k)] = string(v)
+		}
+	}
+	maps.Copy(out, proxyLabels(gw))
+	return out
+}
+
+// objectAnnotations are the Gateway's spec.infrastructure.annotations, then
+// extra, which win; nil when there are none.
+func objectAnnotations(gw *gwv1.Gateway, extra map[string]string) map[string]string {
+	out := map[string]string{}
+	if gw.Spec.Infrastructure != nil {
+		for k, v := range gw.Spec.Infrastructure.Annotations {
+			out[string(k)] = string(v)
+		}
+	}
+	maps.Copy(out, extra)
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // Where the proxy finds its xDS token, a projected ServiceAccount token
@@ -82,10 +112,19 @@ const (
 
 // provision creates or updates the proxy ServiceAccount, Deployment and
 // Service of a Gateway, listening on the served listeners' ports. All are
-// owned by the Gateway, so they go away with it.
-func (r *Reconciler) provision(ctx context.Context, gw *gwv1.Gateway, listeners []*gwv1alpha1.Listener) (*appsv1.Deployment, *corev1.Service, error) {
+// owned by the Gateway, so they go away with it. externalIPs are the
+// Gateway's static addresses (see planAddresses).
+//
+// The Gateway's spec.infrastructure labels and annotations go on all three
+// and on the proxy pods. Labels set by others are replaced; annotations are
+// added to the ones already there (the Deployment controller keeps its own),
+// so one removed from the Gateway stays until the object is recreated.
+func (r *Reconciler) provision(ctx context.Context, gw *gwv1.Gateway, listeners []*gwv1alpha1.Listener,
+	externalIPs []string) (*appsv1.Deployment, *corev1.Service, error) {
 	name := ProxyName(gw.Name)
-	labels := proxyLabels(gw)
+	selector := proxyLabels(gw)
+	labels := objectLabels(gw)
+	annotations := objectAnnotations(gw, nil)
 
 	// The proxies' identity towards the xDS server: only a token of this
 	// ServiceAccount may read this Gateway's configuration. It grants no
@@ -93,6 +132,7 @@ func (r *Reconciler) provision(ctx context.Context, gw *gwv1.Gateway, listeners 
 	sa := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: gw.Namespace, Name: name}}
 	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, sa, func() error {
 		sa.Labels = labels
+		sa.Annotations = withAnnotations(sa.Annotations, annotations)
 		sa.AutomountServiceAccountToken = ptr(false)
 		return controllerutil.SetControllerReference(gw, sa, r.Scheme())
 	}); err != nil {
@@ -102,14 +142,17 @@ func (r *Reconciler) provision(ctx context.Context, gw *gwv1.Gateway, listeners 
 	dep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: gw.Namespace, Name: name}}
 	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, dep, func() error {
 		dep.Labels = labels
-		dep.Spec.Selector = &metav1.LabelSelector{MatchLabels: labels}
+		dep.Annotations = withAnnotations(dep.Annotations, annotations)
+		// The selector cannot change once created, so it holds only the
+		// labels the controller always sets.
+		dep.Spec.Selector = &metav1.LabelSelector{MatchLabels: selector}
 		dep.Spec.Template.Labels = labels
 		// The usual scrape annotations, for Prometheus setups that read them.
-		dep.Spec.Template.Annotations = map[string]string{
+		dep.Spec.Template.Annotations = objectAnnotations(gw, map[string]string{
 			"prometheus.io/scrape": "true",
 			"prometheus.io/port":   strconv.Itoa(proxyMetricsPort),
 			"prometheus.io/path":   "/metrics",
-		}
+		})
 		spec := &dep.Spec.Template.Spec
 		spec.SecurityContext = &corev1.PodSecurityContext{
 			RunAsNonRoot: ptr(true),
@@ -178,7 +221,9 @@ func (r *Reconciler) provision(ctx context.Context, gw *gwv1.Gateway, listeners 
 	svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: gw.Namespace, Name: name}}
 	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, svc, func() error {
 		svc.Labels = labels
-		svc.Spec.Selector = labels
+		svc.Annotations = withAnnotations(svc.Annotations, annotations)
+		svc.Spec.Selector = selector
+		svc.Spec.ExternalIPs = externalIPs
 		svc.Spec.Ports = nil
 		for _, l := range listeners {
 			p := int32(l.Port)
@@ -196,6 +241,18 @@ func (r *Reconciler) provision(ctx context.Context, gw *gwv1.Gateway, listeners 
 // proxyMetricsPort is where the proxy serves Prometheus /metrics, its
 // GW_METRICS_PORT default. A listener on this port would clash with it.
 const proxyMetricsPort = 9091
+
+// withAnnotations adds add to have, which may be nil.
+func withAnnotations(have, add map[string]string) map[string]string {
+	if len(add) == 0 {
+		return have
+	}
+	if have == nil {
+		have = map[string]string{}
+	}
+	maps.Copy(have, add)
+	return have
+}
 
 func portName(p int32) string { return "p" + strconv.Itoa(int(p)) }
 

@@ -58,6 +58,7 @@ mod tests {
                 ca_bundle_pem: b"-----BEGIN CERTIFICATE-----".to_vec(),
                 mode: ClientValidationMode::AllowValidOnly.into(),
             }),
+            hostnames: vec!["*".into(), "api.example.com".into()],
         };
         assert_eq!(Listener::decode(l.encode_to_vec().as_slice()).unwrap(), l);
     }

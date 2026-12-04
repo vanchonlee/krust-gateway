@@ -79,6 +79,8 @@ check "cors: origin not allowed gets no CORS headers" "absent" \
   "$(hdr -H 'origin: https://foobar.com' localhost:8080/cors | grep -q access-control && echo present || echo absent)"
 check "https: certificate for the SNI, then routing" "GET /internal/users" \
   "$(curl -s --cacert "$tmp/cert.pem" --resolve api.example.com:8443:127.0.0.1 https://api.example.com:8443/v1/users)"
+check "https: Host for another listener than the SNI: 421" "421" \
+  "$(curl -s -o /dev/null -w '%{http_code}' --cacert "$tmp/cert.pem" --resolve api.example.com:8443:127.0.0.1 -H 'Host: other.example.com' https://api.example.com:8443/v1)"
 check "client certificate: signed by the listener's CA, request served" "GET /internal/users" \
   "$(curl -s --cacert "$tmp/cert.pem" --cert "$tmp/cert.pem" --key "$tmp/key.pem" --resolve api.example.com:8445:127.0.0.1 https://api.example.com:8445/v1/users)"
 check "client certificate: none, handshake refused" "000" \

@@ -184,11 +184,16 @@ func listeners(gw *gwv1.Gateway, sets []*gwv1.ListenerSet, grants Grants,
 		out.CertNames = append(out.CertNames, c.certs...)
 		// The same for every HTTPS listener on the port.
 		out.ClientValidation = c.validation
+		if c.protocol == gwv1alpha1.Protocol_PROTOCOL_HTTPS {
+			out.Hostnames = append(out.Hostnames, cmp.Or(c.hostname, "*"))
+		}
 	}
 	used := map[string]bool{}
 	for _, l := range byPort {
 		slices.Sort(l.CertNames)
 		l.CertNames = slices.Compact(l.CertNames)
+		slices.Sort(l.Hostnames)
+		l.Hostnames = slices.Compact(l.Hostnames)
 		res.Listeners = append(res.Listeners, l)
 		for _, n := range l.CertNames {
 			used[n] = true

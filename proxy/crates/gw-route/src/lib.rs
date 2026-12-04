@@ -16,6 +16,7 @@
 
 pub mod attempts;
 mod cors;
+mod misdirected;
 pub mod sni;
 mod stream;
 
@@ -30,7 +31,7 @@ use gw_model::v1alpha1::http_filter::Kind;
 use gw_model::v1alpha1::path_rewrite::Kind as RewriteKind;
 use gw_model::v1alpha1::{
     Backend, EndpointSet, HeaderModifier, HttpFilter, HttpRouteTable, HttpRule, PathMatchType, PathRewrite,
-    L4RouteTable, Protocol, RequestMirror, RequestRedirect, TlsMode, TlsRouteTable,
+    L4RouteTable, Listener, Protocol, RequestMirror, RequestRedirect, TlsMode, TlsRouteTable,
 };
 use http::header::{HOST, LOCATION};
 use http::uri::PathAndQuery;
@@ -60,6 +61,7 @@ pub struct Config {
     upstreams: HashMap<String, Arc<Upstream>>,
     tls: stream::TlsTables,
     l4: stream::L4Tables,
+    listener_hosts: misdirected::ListenerHosts,
 }
 
 /// The outcome of routing one request.
@@ -78,7 +80,8 @@ pub struct Response {
 }
 
 impl Response {
-    fn status(status: StatusCode) -> Self {
+    /// A response with only a status.
+    pub fn status(status: StatusCode) -> Self {
         Response { status, headers: Vec::new() }
     }
 }
@@ -257,7 +260,7 @@ impl Config {
             upstreams.insert(name, Arc::new(Upstream { backend, ready, fallback, next: AtomicUsize::new(0) }));
         }
         let router = Router::with_data(tables, |r| RuleActions::new(r, &upstreams).map(Arc::new))?;
-        Ok(Config { router, upstreams, tls: Default::default(), l4: Default::default() })
+        Ok(Config { router, upstreams, tls: Default::default(), l4: Default::default(), listener_hosts: Default::default() })
     }
 
     /// Adds the TLS route tables. Any invalid table rejects the set.
@@ -270,6 +273,19 @@ impl Config {
     pub fn with_l4(mut self, tables: impl IntoIterator<Item = L4RouteTable>) -> Result<Self, BuildError> {
         self.l4 = stream::L4Tables::new(tables)?;
         Ok(self)
+    }
+
+    /// Adds the listener hostnames of the HTTPS ports, for [`Config::misdirected`].
+    pub fn with_listeners(mut self, listeners: &[Listener]) -> Self {
+        self.listener_hosts = misdirected::ListenerHosts::new(listeners);
+        self
+    }
+
+    /// Whether a request on an HTTPS port must be answered 421 (Misdirected
+    /// Request): its Host selects another of the port's listeners than the
+    /// SNI of its connection's handshake did.
+    pub fn misdirected(&self, port: u16, sni: Option<&str>, req: &http::request::Parts) -> bool {
+        self.listener_hosts.misdirected(port, sni, host_of(req).as_deref())
     }
 
     /// Where a connection to a TLS port goes, from the port and the

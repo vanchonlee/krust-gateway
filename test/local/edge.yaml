@@ -20,6 +20,13 @@ spec:
     port: 8443
     protocol: HTTPS
     tls: {certificateRefs: [{name: api-cert}]}
+  # Same port, another hostname: a request whose Host selects this listener
+  # on a connection made for api.example.com is answered 421.
+  - name: https-other
+    port: 8443
+    protocol: HTTPS
+    hostname: other.example.com
+    tls: {certificateRefs: [{name: api-cert}]}
   # Clients must present a certificate signed by the backend-ca bundle
   # (spec.tls.frontend below).
   - name: https-mtls

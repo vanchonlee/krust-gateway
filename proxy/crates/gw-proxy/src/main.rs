@@ -164,6 +164,11 @@ impl ProxyHttp for GatewayProxy {
             session.write_response_header(Box::new(header), true).await?;
             return Ok(true);
         }
+        let sni = session.digest().and_then(|d| d.ssl_digest.as_ref()).and_then(|t| t.extension.get::<tls::Sni>());
+        if ctx.config.routes.misdirected(self.port, sni.map(|s| s.0.as_str()), session.req_header()) {
+            respond(session, Response::status(http::StatusCode::MISDIRECTED_REQUEST)).await?;
+            return Ok(true);
+        }
         match ctx.config.routes.decide(self.port, self.scheme, session.req_header(), fastrand::u64(..)) {
             Decision::Respond(r) => {
                 respond(session, r).await?;
@@ -484,12 +489,15 @@ fn run_xds(
     let build = |res: &Resources| -> Result<(Snapshot, CertStore), String> {
         let tls_tables = res.all::<TlsRouteTable>()?;
         let l4_tables = res.all::<L4RouteTable>()?;
+        let listeners = res.all::<Listener>()?;
         let routes = Config::new(res.all::<HttpRouteTable>()?, res.all::<Backend>()?, res.all::<EndpointSet>()?)
             .and_then(|c| c.with_tls(tls_tables))
             .and_then(|c| c.with_l4(l4_tables))
-            .map_err(|e| e.to_string())?;
-        let cert_store = CertStore::new(&res.all::<Listener>()?, res.all::<Cert>()?)?;
-        let upstream_tls = UpstreamTlsStore::new(&res.all::<Backend>()?);
+            .map_err(|e| e.to_string())?
+            .with_listeners(&listeners);
+        let certs = res.all::<Cert>()?;
+        let upstream_tls = UpstreamTlsStore::new(&res.all::<Backend>()?, &certs);
+        let cert_store = CertStore::new(&listeners, certs)?;
         Ok((Snapshot { routes, upstream_tls }, cert_store))
     };
     let apply = move |res: &Resources| {

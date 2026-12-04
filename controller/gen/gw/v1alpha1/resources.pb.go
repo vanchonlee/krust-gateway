@@ -598,8 +598,12 @@ type Listener struct {
 	// Client certificate validation (Gateway spec.tls.frontend) for this port.
 	// Absent means clients are not asked for a certificate.
 	ClientValidation *ClientValidation `protobuf:"bytes,5,opt,name=client_validation,json=clientValidation,proto3" json:"client_validation,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// HTTPS only: the hostname of every listener merged into this port, "*"
+	// for one without a hostname. A request whose Host header selects another
+	// listener than its TLS SNI is answered 421 (Misdirected Request).
+	Hostnames     []string `protobuf:"bytes,6,rep,name=hostnames,proto3" json:"hostnames,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Listener) Reset() {
@@ -663,6 +667,13 @@ func (x *Listener) GetCertNames() []string {
 func (x *Listener) GetClientValidation() *ClientValidation {
 	if x != nil {
 		return x.ClientValidation
+	}
+	return nil
+}
+
+func (x *Listener) GetHostnames() []string {
+	if x != nil {
+		return x.Hostnames
 	}
 	return nil
 }
@@ -2857,14 +2868,15 @@ var File_gw_v1alpha1_resources_proto protoreflect.FileDescriptor
 
 const file_gw_v1alpha1_resources_proto_rawDesc = "" +
 	"\n" +
-	"\x1bgw/v1alpha1/resources.proto\x12\vgw.v1alpha1\x1a\x1egoogle/protobuf/duration.proto\"\xd0\x01\n" +
+	"\x1bgw/v1alpha1/resources.proto\x12\vgw.v1alpha1\x1a\x1egoogle/protobuf/duration.proto\"\xee\x01\n" +
 	"\bListener\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x12\n" +
 	"\x04port\x18\x02 \x01(\rR\x04port\x121\n" +
 	"\bprotocol\x18\x03 \x01(\x0e2\x15.gw.v1alpha1.ProtocolR\bprotocol\x12\x1d\n" +
 	"\n" +
 	"cert_names\x18\x04 \x03(\tR\tcertNames\x12J\n" +
-	"\x11client_validation\x18\x05 \x01(\v2\x1d.gw.v1alpha1.ClientValidationR\x10clientValidation\"m\n" +
+	"\x11client_validation\x18\x05 \x01(\v2\x1d.gw.v1alpha1.ClientValidationR\x10clientValidation\x12\x1c\n" +
+	"\thostnames\x18\x06 \x03(\tR\thostnames\"m\n" +
 	"\x10ClientValidation\x12\"\n" +
 	"\rca_bundle_pem\x18\x01 \x01(\fR\vcaBundlePem\x125\n" +
 	"\x04mode\x18\x02 \x01(\x0e2!.gw.v1alpha1.ClientValidationModeR\x04mode\"\xc5\x01\n" +

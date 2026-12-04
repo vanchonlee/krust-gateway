@@ -58,6 +58,11 @@ TLSRouteModeTerminate
 TLSRouteModeMixed
 TCPRoute
 UDPRoute
+GatewayInfrastructure
+GatewayStaticAddresses
+GatewayAddressEmpty
+GatewayBackendClientCertificate
+GatewayHTTPSListenerDetectMisdirectedRequests
 LIST
 )
 

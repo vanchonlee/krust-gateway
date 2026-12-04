@@ -80,7 +80,7 @@ has run, `deploy/kind/smoke.yaml` works there as in step 3.
 
 | Area | State |
 | --- | --- |
-| Gateway | HTTP, HTTPS (TLS terminated by the proxy, certificate chosen by SNI), TLS (passthrough and terminate, mixed on one port), TCP and UDP listeners; client certificate validation (frontend mTLS); listener isolation, hostname intersection, allowedRoutes, ReferenceGrant, status. |
+| Gateway | HTTP, HTTPS (TLS terminated by the proxy, certificate chosen by SNI), TLS (passthrough and terminate, mixed on one port), TCP and UDP listeners; client certificate validation (frontend mTLS) and a client certificate for backends; static addresses, infrastructure labels and annotations, 421 for misdirected HTTPS requests; listener isolation, hostname intersection, allowedRoutes, ReferenceGrant, status. |
 | ListenerSet | Listeners merged into their Gateway under allowedListeners, conflicts resolved by precedence, routes attached by ListenerSet parentRef, status. |
 | HTTPRoute | Path, header, query, method and port matching; weights; header modifiers; redirects; URL rewrites; request mirrors (also by percentage); request and backend timeouts; retries on status codes and connection errors; CORS; WebSocket and h2c backends. |
 | GRPCRoute | Method matching, header modifiers, named rules; h2c on plain ports. |

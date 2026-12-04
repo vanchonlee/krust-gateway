@@ -259,3 +259,24 @@ func TestListenerSetStatus(t *testing.T) {
 		t.Errorf("not stable:\n%+v\n%+v", st, again)
 	}
 }
+
+func TestGatewayResolvedRefsForTheBackendClientCertificate(t *testing.T) {
+	gw := &gwv1.Gateway{ObjectMeta: metav1.ObjectMeta{Namespace: "web", Name: "edge", Generation: 1}}
+	resolved := func(out compile.Output) *metav1.Condition {
+		st := gatewayStatus(gw, out, nil, nil, false)
+		return meta.FindStatusCondition(st.Conditions, string(gwv1.GatewayConditionResolvedRefs))
+	}
+	if c := resolved(compile.Output{}); c != nil {
+		t.Errorf("no client certificate configured, got %+v", c)
+	}
+	gw.Spec.TLS = &gwv1.GatewayTLSConfig{Backend: &gwv1.GatewayBackendTLS{ClientCertificateRef: &gwv1.SecretObjectReference{Name: "client"}}}
+	if c := resolved(compile.Output{}); c == nil || c.Status != metav1.ConditionTrue || c.Reason != string(gwv1.GatewayReasonResolvedRefs) {
+		t.Errorf("valid: %+v", c)
+	}
+	problem := &compile.GatewayProblem{Reason: gwv1.GatewayReasonInvalidClientCertificateRef, Message: "missing"}
+	st := gatewayStatus(gw, compile.Output{BackendClientCert: problem}, nil, nil, false)
+	c := meta.FindStatusCondition(st.Conditions, string(gwv1.GatewayConditionResolvedRefs))
+	if c == nil || c.Status != metav1.ConditionFalse || c.Reason != string(problem.Reason) {
+		t.Errorf("invalid: %+v", c)
+	}
+}
