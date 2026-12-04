@@ -47,6 +47,19 @@ spec:
   - matches: [{path: {type: PathPrefix, value: /flaky}}]
     retry: {codes: [500], attempts: 2}
     backendRefs: [{name: echo, port: 80}]
+  - matches: [{path: {type: PathPrefix, value: /ws}}]
+    backendRefs: [{name: echo-ws, port: 80}]
+  - matches: [{path: {type: PathPrefix, value: /cors}}]
+    filters:
+    - type: CORS
+      cors:
+        allowOrigins: ["https://www.foo.com", "https://*.bar.com"]
+        allowMethods: [GET, PUT]
+        allowHeaders: [x-header-1]
+        exposeHeaders: [x-header-3]
+        allowCredentials: true
+        maxAge: 3600
+    backendRefs: [{name: echo, port: 80}]
 ---
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
@@ -71,6 +84,24 @@ metadata:
   labels: {kubernetes.io/service-name: echo}
 addressType: IPv4
 ports: [{name: http, port: 9001}]
+endpoints:
+- addresses: [127.0.0.1]
+---
+# The same echo backend, declared as WebSocket by its appProtocol.
+apiVersion: v1
+kind: Service
+metadata: {namespace: web, name: echo-ws}
+spec:
+  ports: [{name: ws, port: 80, targetPort: 9001, appProtocol: kubernetes.io/ws}]
+---
+apiVersion: discovery.k8s.io/v1
+kind: EndpointSlice
+metadata:
+  namespace: web
+  name: echo-ws-1
+  labels: {kubernetes.io/service-name: echo-ws}
+addressType: IPv4
+ports: [{name: ws, port: 9001, appProtocol: kubernetes.io/ws}]
 endpoints:
 - addresses: [127.0.0.1]
 ---

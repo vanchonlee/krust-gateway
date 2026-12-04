@@ -1,21 +1,23 @@
 //! Downstream TLS for HTTPS listeners. Certificates arrive over xDS and are
 //! chosen per handshake from the client's SNI, so a certificate change needs
-//! no restart.
+//! no restart. Client certificates (Gateway `spec.tls.frontend`) are asked
+//! for and checked per handshake too, against the port's CA bundle.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use arc_swap::ArcSwap;
 use async_trait::async_trait;
-use gw_model::v1alpha1::{Cert, Listener};
+use gw_model::v1alpha1::{Cert, ClientValidationMode, Listener};
 use log::warn;
 use pingora::listeners::TlsAccept;
 use pingora::protocols::tls::TlsRef;
 use pingora::tls::error::ErrorStack;
 use pingora::tls::ext;
 use pingora::tls::pkey::{PKey, Private};
-use pingora::tls::ssl::NameType;
+use pingora::tls::ssl::{NameType, SslVerifyMode};
 use pingora::tls::x509::X509;
+use pingora::tls::x509::store::X509StoreBuilder;
 
 /// A parsed certificate chain and its key.
 pub struct Loaded {
@@ -25,10 +27,20 @@ pub struct Loaded {
     key: PKey<Private>,
 }
 
-/// The certificates of every HTTPS port, in the listener's order.
+/// The certificates of every HTTPS port, in the listener's order, and the
+/// client certificate validation of the ports that have one.
 #[derive(Default)]
 pub struct CertStore {
     by_port: HashMap<u16, Vec<Arc<Loaded>>>,
+    clients: HashMap<u16, ClientCas>,
+}
+
+/// How a port checks client certificates.
+pub struct ClientCas {
+    cas: Vec<X509>,
+    /// AllowInsecureFallback: ask for a certificate but accept the handshake
+    /// without one, or with one that does not verify.
+    insecure_fallback: bool,
 }
 
 impl CertStore {
@@ -49,6 +61,7 @@ impl CertStore {
             loaded.insert(c.name.clone(), Arc::new(Loaded { name: c.name, dns_names, chain, key }));
         }
         let mut by_port = HashMap::new();
+        let mut clients = HashMap::new();
         for l in listeners {
             let port = u16::try_from(l.port).map_err(|_| format!("listener {}: port {} out of range", l.name, l.port))?;
             let mut certs = Vec::with_capacity(l.cert_names.len());
@@ -61,8 +74,19 @@ impl CertStore {
             if !certs.is_empty() {
                 by_port.insert(port, certs);
             }
+            if let Some(v) = &l.client_validation {
+                // The controller does not serve a listener whose CA
+                // references are all invalid, so an empty bundle is a bug:
+                // refusing it keeps the previous, working store.
+                let cas = X509::stack_from_pem(&v.ca_bundle_pem).map_err(|e| format!("listener {}: client CA: {e}", l.name))?;
+                if cas.is_empty() {
+                    return Err(format!("listener {}: client validation without a CA certificate", l.name));
+                }
+                let insecure_fallback = v.mode() == ClientValidationMode::AllowInsecureFallback;
+                clients.insert(port, ClientCas { cas, insecure_fallback });
+            }
         }
-        Ok(Self { by_port })
+        Ok(Self { by_port, clients })
     }
 
     /// The certificate for a handshake on `port`.
@@ -111,7 +135,30 @@ impl TlsAccept for SniCerts {
         if let Err(e) = use_cert(ssl, cert) {
             warn!("port {}: using cert {}: {e}", self.port, cert.name);
         }
+        if let Some(v) = store.clients.get(&self.port)
+            && let Err(e) = verify_clients(ssl, v)
+        {
+            // Without the CA store every client certificate would fail, so
+            // refuse the handshake rather than serve with the wrong check.
+            warn!("port {}: client certificate validation: {e}", self.port);
+            ssl.set_verify(SslVerifyMode::PEER | SslVerifyMode::FAIL_IF_NO_PEER_CERT);
+        }
     }
+}
+
+/// Asks the client for a certificate and checks it against the port's CAs.
+fn verify_clients(ssl: &mut TlsRef, v: &ClientCas) -> Result<(), ErrorStack> {
+    let mut store = X509StoreBuilder::new()?;
+    for ca in &v.cas {
+        store.add_cert(ca.clone())?;
+    }
+    ssl.set_verify_cert_store(store.build())?;
+    if v.insecure_fallback {
+        ssl.set_verify_callback(SslVerifyMode::PEER, |_, _| true);
+    } else {
+        ssl.set_verify(SslVerifyMode::PEER | SslVerifyMode::FAIL_IF_NO_PEER_CERT);
+    }
+    Ok(())
 }
 
 fn use_cert(ssl: &mut TlsRef, c: &Loaded) -> Result<(), ErrorStack> {
@@ -164,6 +211,23 @@ mod tests {
         let store = CertStore::new(&[listener(443, &["ns/a"]), listener(80, &[])], vec![cert("ns/a", CHAIN)]).unwrap();
         assert_eq!(store.select(443, Some("example.org")).map(|c| c.name.as_str()), Some("ns/a"));
         assert!(store.select(80, None).is_none());
+    }
+
+    #[test]
+    fn store_reads_client_validation() {
+        use gw_model::v1alpha1::ClientValidation;
+        let mut l = listener(443, &["ns/a"]);
+        l.client_validation = Some(ClientValidation {
+            ca_bundle_pem: CHAIN.to_vec(),
+            mode: ClientValidationMode::AllowInsecureFallback.into(),
+        });
+        let store = CertStore::new(&[l.clone(), listener(8443, &["ns/a"])], vec![cert("ns/a", CHAIN)]).unwrap();
+        assert!(store.clients[&443].insecure_fallback);
+        assert_eq!(store.clients[&443].cas.len(), 1);
+        assert!(!store.clients.contains_key(&8443));
+
+        l.client_validation.as_mut().unwrap().ca_bundle_pem = Vec::new();
+        assert!(CertStore::new(&[l], vec![cert("ns/a", CHAIN)]).is_err());
     }
 
     #[test]

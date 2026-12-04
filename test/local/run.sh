@@ -28,8 +28,9 @@ bin/gw-controller -xds-listen 127.0.0.1:18000 -static "test/local/edge.yaml,$tmp
 GW_NODE_ID=web/edge GW_XDS_ADDRESS=http://127.0.0.1:18000 GW_LISTEN_PORTS=8080,8443/https,8444/tls RUST_LOG=info \
   proxy/target/debug/gw-proxy 2>/tmp/gw-proxy.log & pids+=($!)
 
+# Ready once a request goes through to the echo backend.
 for _ in $(seq 50); do
-  curl -s -o /dev/null -H 'host: api.example.com' localhost:8080/v1 2>/dev/null && break
+  [[ $(curl -s -o /dev/null -w '%{http_code}' -H 'host: api.example.com' localhost:8080/v1) == 200 ]] && break
   sleep 0.2
 done
 sleep 1
@@ -62,6 +63,20 @@ check "retry: attempts used up, backend 500 passed on" "500" "$(code "/flaky?fai
 check "retry: unlisted 503 not retried" "503" "$(code "/flaky?fail=1&status=503&key=c$RANDOM")"
 check "h2c (HTTP/2 prior knowledge) on the plain port" "2 200" \
   "$(curl -s -o /dev/null -w '%{http_version} %{http_code}' --http2-prior-knowledge -H 'host: api.example.com' localhost:8080/v1)"
+check "websocket: upgraded, text and binary messages echoed" "echoed" \
+  "$(python3 test/local/ws_check.py 127.0.0.1:8080 api.example.com /ws 2>&1)"
+hdr() { curl -s -D - -o /dev/null -H 'host: api.example.com' "$@" | tr -d '\r' | tr 'A-Z' 'a-z'; }
+pre=$(hdr -X OPTIONS -H 'origin: https://a.www.bar.com' -H 'access-control-request-method: PUT' localhost:8080/cors)
+check "cors preflight: answered by the gateway" "http/1.1 200" "$pre"
+check "cors preflight: origin echoed" "access-control-allow-origin: https://a.www.bar.com" "$pre"
+check "cors preflight: methods listed" "access-control-allow-methods: get, put" "$pre"
+check "cors preflight: max age" "access-control-max-age: 3600" "$pre"
+check "cors preflight: backend not reached" "absent" "$(echo "$pre" | grep -q x-served-by && echo present || echo absent)"
+act=$(hdr -H 'origin: https://www.foo.com' localhost:8080/cors)
+check "cors actual request: origin and credentials" "access-control-allow-credentials: true" "$act"
+check "cors actual request: expose headers" "access-control-expose-headers: x-header-3" "$act"
+check "cors: origin not allowed gets no CORS headers" "absent" \
+  "$(hdr -H 'origin: https://foobar.com' localhost:8080/cors | grep -q access-control && echo present || echo absent)"
 check "https: certificate for the SNI, then routing" "GET /internal/users" \
   "$(curl -s --cacert "$tmp/cert.pem" --resolve api.example.com:8443:127.0.0.1 https://api.example.com:8443/v1/users)"
 check "tls passthrough: the backend's own TLS answers" "s_server" \

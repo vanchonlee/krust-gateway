@@ -4,7 +4,13 @@ Query parameters for timeout and retry tests:
   delay=<ms>                 wait before answering
   fail=<n>&key=<k>           answer 500 (or status=<code>) to the first n
                              requests that carry key k
+
+A request with "Upgrade: websocket" is upgraded, then every text or binary
+message is sent back as received.
 """
+import base64
+import hashlib
+import struct
 import sys
 import threading
 import time
@@ -17,6 +23,8 @@ lock = threading.Lock()
 
 class Echo(BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.headers.get("upgrade", "").lower() == "websocket":
+            return self.websocket()
         q = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()}
         time.sleep(int(q.get("delay", "0")) / 1000)
         status = 200
@@ -32,8 +40,44 @@ class Echo(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def websocket(self):
+        key = self.headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+        # An upgrade needs HTTP/1.1; BaseHTTPRequestHandler answers 1.0.
+        self.protocol_version = "HTTP/1.1"
+        self.send_response(101)
+        self.send_header("upgrade", "websocket")
+        self.send_header("connection", "Upgrade")
+        self.send_header("sec-websocket-accept", base64.b64encode(hashlib.sha1(key.encode()).digest()).decode())
+        self.end_headers()
+        self.close_connection = True
+        while True:
+            head = self.rfile.read(2)
+            if len(head) < 2:
+                return
+            opcode, length = head[0] & 0x0F, head[1] & 0x7F
+            if length == 126:
+                length = struct.unpack(">H", self.rfile.read(2))[0]
+            elif length == 127:
+                length = struct.unpack(">Q", self.rfile.read(8))[0]
+            mask = self.rfile.read(4) if head[1] & 0x80 else b"\0\0\0\0"
+            data = bytes(b ^ mask[i % 4] for i, b in enumerate(self.rfile.read(length)))
+            if opcode == 8:
+                return
+            self.wfile.write(frame(opcode, data))
+            self.wfile.flush()
+
     def log_message(self, *args):
         pass
 
 
-ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), Echo).serve_forever()
+def frame(opcode, data, mask=b""):
+    """One final WebSocket frame; clients must mask, servers must not."""
+    n = len(data)
+    size = bytes([n]) if n < 126 else struct.pack(">BH", 126, n) if n < 65536 else struct.pack(">BQ", 127, n)
+    size = bytes([size[0] | (0x80 if mask else 0)]) + size[1:]
+    payload = bytes(b ^ mask[i % 4] for i, b in enumerate(data)) if mask else data
+    return bytes([0x80 | opcode]) + size + mask + payload
+
+
+if __name__ == "__main__":
+    ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), Echo).serve_forever()

@@ -39,6 +39,9 @@ HTTPRouteRequestTimeout
 HTTPRouteBackendTimeout
 HTTPRouteRetryCodes
 HTTPRouteRetryConnectionError
+HTTPRouteCORS
+HTTPRouteBackendProtocolH2C
+HTTPRouteBackendProtocolWebSocket
 GRPCRouteNamedRouteRule
 GRPCRouteRequestHeaderModifier
 BackendTLSPolicy

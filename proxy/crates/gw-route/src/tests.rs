@@ -243,3 +243,34 @@ fn invalid_resources_are_rejected() {
 
     assert!(Config::new([], [backend("web/a:80")], [endpoints("web/a:80", &[("not-an-ip", true, true, false)])]).is_err());
 }
+
+#[test]
+fn cors_preflight_is_answered_and_actual_requests_get_headers() {
+    use gw_model::v1alpha1::CorsPolicy;
+    use http::header::{ACCESS_CONTROL_ALLOW_ORIGIN, ORIGIN};
+    let cors = HttpFilter {
+        kind: Some(Kind::Cors(CorsPolicy {
+            allow_origins: vec!["https://www.foo.com".into()],
+            allow_methods: vec!["GET".into()],
+            ..Default::default()
+        })),
+    };
+    let c = config(vec![rule("/", vec![cors], vec![to("web/a:80", 1)])]);
+    let with = |method: &str, extra: Option<(&str, &str)>| {
+        let mut b = http::Request::builder().method(method).uri("/x").header(HOST, "example.com").header(ORIGIN, "https://www.foo.com");
+        if let Some((n, v)) = extra {
+            b = b.header(n, v);
+        }
+        b.body(()).unwrap().into_parts().0
+    };
+
+    let r = respond(c.decide(80, Scheme::Http, &with("OPTIONS", Some(("access-control-request-method", "GET"))), 0));
+    assert_eq!(r.status, StatusCode::OK);
+    assert!(r.headers.iter().any(|(n, v)| n == ACCESS_CONTROL_ALLOW_ORIGIN && v == "https://www.foo.com"));
+
+    let f = forwarded(c.decide(80, Scheme::Http, &with("GET", None), 0));
+    let mut resp = http::HeaderMap::new();
+    resp.insert(ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
+    f.edit_response(&mut resp);
+    assert_eq!(resp.get(ACCESS_CONTROL_ALLOW_ORIGIN).unwrap(), "https://www.foo.com");
+}

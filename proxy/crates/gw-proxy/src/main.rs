@@ -6,8 +6,10 @@
 //! certificate matching the client's SNI. TLS ports pass connections
 //! through to the TLSRoute backend chosen by SNI (see `passthrough`). Timeouts and retries follow the
 //! rule (see gw_route::attempts); a timeout answers 504. Backends with a
-//! BackendTLSPolicy are reached over TLS (see `upstream_tls`). Not applied
-//! yet: mirrors, CORS, ExternalAuth (fails closed), session persistence.
+//! BackendTLSPolicy are reached over TLS (see `upstream_tls`). CORS
+//! preflights are answered by gw-route; WebSocket upgrades are passed
+//! through by Pingora. Not applied yet: mirrors, ExternalAuth (fails
+//! closed), session persistence.
 //!
 //! The snapshot comes from the controller over delta xDS (gw-xds-client), on
 //! a thread of its own. No listener port is opened before the first complete

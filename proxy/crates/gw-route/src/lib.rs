@@ -6,11 +6,12 @@
 //! [`Config::decide`] and the edits it returns cannot fail.
 //!
 //! Filters applied here: request and response header modifiers, URL rewrite
-//! and redirect, on rules and on backendRefs. ExternalAuth is not applied yet
-//! and must not be skipped, so a rule that uses it answers 500. RequestMirror
-//! and CORS are not applied yet and are skipped.
+//! and redirect, on rules and on backendRefs; CORS on rules (see [`cors`]).
+//! ExternalAuth is not applied yet and must not be skipped, so a rule that
+//! uses it answers 500. RequestMirror is not applied yet and is skipped.
 
 pub mod attempts;
+mod cors;
 mod passthrough;
 pub mod sni;
 
@@ -86,6 +87,8 @@ pub struct Forward {
     pub upstream: Arc<Upstream>,
     actions: Arc<RuleActions>,
     choice: usize,
+    /// CORS headers for the response of an actual cross-origin request.
+    cors: Vec<(HeaderName, HeaderValue)>,
 }
 
 /// One Backend and its endpoints.
@@ -181,6 +184,9 @@ enum Filter {
     ResponseHeaders(HeaderEdit),
     Redirect(Redirect),
     Rewrite { host: Option<HeaderValue>, path: Option<Rewrite> },
+    /// Applied on rules only: a preflight is answered before a backend is
+    /// chosen.
+    Cors(cors::Cors),
     /// A filter that is not applied yet and must not be skipped.
     FailClosed,
 }
@@ -259,6 +265,16 @@ impl Config {
             return Decision::Respond(Response::status(StatusCode::NOT_FOUND));
         };
         let actions = m.data;
+        // A preflight is answered before any other filter: browsers do not
+        // follow redirects or send credentials on it.
+        let mut cors_headers = Vec::new();
+        if let Some(c) = actions.filters.iter().find_map(|f| if let Filter::Cors(c) = f { Some(c) } else { None }) {
+            match c.outcome(req) {
+                cors::Outcome::Preflight(headers) => return Decision::Respond(Response { status: StatusCode::OK, headers }),
+                cors::Outcome::Actual(headers) => cors_headers = headers,
+                cors::Outcome::None => {}
+            }
+        }
         for f in &actions.filters {
             match f {
                 Filter::FailClosed => return Decision::Respond(Response::status(StatusCode::INTERNAL_SERVER_ERROR)),
@@ -276,7 +292,7 @@ impl Config {
         let Some(upstream) = self.upstreams.get(name) else {
             return Decision::Respond(Response::status(StatusCode::SERVICE_UNAVAILABLE));
         };
-        Decision::Forward(Forward { upstream: upstream.clone(), actions: actions.clone(), choice })
+        Decision::Forward(Forward { upstream: upstream.clone(), actions: actions.clone(), choice, cors: cors_headers })
     }
 }
 
@@ -307,12 +323,16 @@ impl Forward {
         }
     }
 
-    /// Applies the rule's and the backendRef's response filters.
+    /// Applies the rule's and the backendRef's response filters, then the
+    /// CORS headers, which replace any the backend sent.
     pub fn edit_response(&self, resp: &mut impl EditHeaders) {
         for f in self.filters() {
             if let Filter::ResponseHeaders(e) = f {
                 e.apply(resp);
             }
+        }
+        for (n, v) in &self.cors {
+            resp.set_header(n, v);
         }
     }
 
@@ -381,9 +401,10 @@ fn filters(fs: &[HttpFilter], has_prefix: bool) -> Result<Vec<Filter>, String> {
                 path: Rewrite::new(r.path.as_ref(), has_prefix)?,
             },
             Kind::ExternalAuth(_) => Filter::FailClosed,
-            // Not applied yet; skipping them does not let a request through
+            Kind::Cors(c) => Filter::Cors(cors::Cors::new(c)?),
+            // Not applied yet; skipping it does not let a request through
             // that should be refused.
-            Kind::RequestMirror(_) | Kind::Cors(_) => continue,
+            Kind::RequestMirror(_) => continue,
         });
     }
     Ok(out)

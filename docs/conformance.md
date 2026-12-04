@@ -71,10 +71,10 @@ conflicts, SAN validation, gRPC over backend TLS, status).
 | HTTPRouteRequestMirror, MultipleMirrors, PercentageMirror | ✅ | ✅ `RequestMirror` | ⬜ | Mirror needs a body tee; Pingora has no built-in mirror. |
 | HTTPRouteRequestTimeout, BackendTimeout | ✅ | ✅ `Timeouts` | ✅ | Request timeout covers every attempt; backendRequest bounds each one. A timeout answers 504. |
 | HTTPRouteRetryCodes, RetryConnectionError | ✅ | ✅ `Retry` | ✅ | Retries on the listed codes and on connection errors; a timed-out attempt only when 504 is listed. Pingora retry buffer is 64 KB; larger bodies cannot be retried. |
-| HTTPRouteBackendProtocolH2C | ✅ | ✅ `APP_PROTOCOL_H2C` | partial | Peer set to HTTP/2 prior knowledge; not tested against an h2c backend yet. | |
-| HTTPRouteBackendProtocolWebSocket | ✅ | ✅ `APP_PROTOCOL_WEBSOCKET` | ⬜ | |
+| HTTPRouteBackendProtocolH2C | ✅ | ✅ `APP_PROTOCOL_H2C` | ✅ | Peer set to HTTP/2 prior knowledge. |
+| HTTPRouteBackendProtocolWebSocket | ✅ | ✅ `APP_PROTOCOL_WEBSOCKET` | ✅ | Pingora passes HTTP/1.1 upgrades through: after the backend's 101 both directions are spliced until either side closes. |
 | HTTPRouteNamedRouteRule | ✅ | ✅ `RouteRef.rule_name` | — | Status and metrics only. |
-| HTTPRouteCORS | ✅ | ✅ `CorsPolicy` | ⬜ | Skipped by the proxy until written. |
+| HTTPRouteCORS | ✅ | ✅ `CorsPolicy` | ✅ | Rule filters (gw-route `cors`). Preflights are answered by the proxy (200; no CORS headers when the origin is not allowed); allowed origins, and wildcard methods and headers, are echoed rather than answered with `*`, which is valid with or without credentials. Actual requests from an allowed origin get the headers on the response. |
 | ExternalAuth filter (no conformance test in v1.7.0) | ✅ | ✅ `ExternalAuth` | ⬜ | gRPC uses Envoy's ext_authz API. Until written, rules with it answer 500 (fail closed). |
 | Session persistence (no conformance test in v1.7.0) | ✅ | ✅ `SessionPersistence` | ⬜ | |
 
