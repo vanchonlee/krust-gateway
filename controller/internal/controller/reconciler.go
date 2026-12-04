@@ -1,0 +1,315 @@
+package controller
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sync"
+	"time"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/fields"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
+	gwv1beta1 "sigs.k8s.io/gateway-api/apis/v1beta1"
+
+	"github.com/vanchonlee/pingora-gateway/controller/internal/compile"
+	"github.com/vanchonlee/pingora-gateway/controller/internal/xds"
+)
+
+// Reconciler recomputes everything on any change. Compiling is fast and
+// deterministic, and a single pass keeps routes that span several Gateways
+// consistent. Per-Gateway incremental work can come later if needed.
+type Reconciler struct {
+	client.Client
+	Cache          *xds.GatewayCache
+	ControllerName gwv1.GatewayController
+	ProxyImage     string
+	// XDSAddress is how proxies reach this controller, e.g.
+	// "http://gw-controller.gw-system:18000".
+	XDSAddress string
+	// Kinds are the Gateway API kinds the cluster serves (DetectKinds).
+	Kinds Kinds
+	// ProxyResources and ProxyNodeSelector go on every proxy pod.
+	ProxyResources    corev1.ResourceRequirements
+	ProxyNodeSelector map[string]string
+	// XDSCA is the PEM certificate the xDS server's certificate chains to,
+	// and XDSAudience the audience of the token proxies present. With XDSCA
+	// nil, proxies get neither and reach the xDS server in plaintext.
+	XDSCA       []byte
+	XDSAudience string
+	// Published, when set, is closed after the first pass that put every
+	// Gateway in Cache: from then on the cache may be served to proxies.
+	Published chan struct{}
+	published sync.Once
+}
+
+// SecretCache limits the manager's Secret cache to TLS Secrets, the only
+// kind a listener may reference, so other Secrets are never read.
+var SecretCache = cache.ByObject{Field: fields.OneTermEqualSelector("type", string(corev1.SecretTypeTLS))}
+
+// ProxySACache limits the manager's ServiceAccount cache to the ones made
+// for proxies.
+var ProxySACache = cache.ByObject{Label: labels.SelectorFromSet(labels.Set{"app.kubernetes.io/name": "gw-proxy"})}
+
+// everything is the single work item: any event recomputes all Gateways.
+var everything = reconcile.Request{NamespacedName: types.NamespacedName{Name: "all"}}
+
+// SetupWithManager watches every object that affects the output.
+func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
+	all := handler.EnqueueRequestsFromMapFunc(func(context.Context, client.Object) []reconcile.Request {
+		return []reconcile.Request{everything}
+	})
+	b := ctrl.NewControllerManagedBy(mgr).Named("gateway")
+	for _, obj := range r.Kinds.watched() {
+		b = b.Watches(obj, all)
+	}
+	return b.Complete(r)
+}
+
+// Reconcile compiles every Gateway of our classes, serves the result,
+// provisions proxies and writes status.
+func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconcile.Result, error) {
+	requeue := false
+	classes, err := r.acceptClasses(ctx, &requeue)
+	if err != nil {
+		return reconcile.Result{}, err
+	}
+
+	var gateways gwv1.GatewayList
+	var routes gwv1.HTTPRouteList
+	var grpcRoutes gwv1.GRPCRouteList
+	var tlsRoutes gwv1.TLSRouteList
+	var grants gwv1.ReferenceGrantList
+	var grantsBeta gwv1beta1.ReferenceGrantList
+	var services corev1.ServiceList
+	var namespaces corev1.NamespaceList
+	var slices discoveryv1.EndpointSliceList
+	var secrets corev1.SecretList
+	var policies gwv1.BackendTLSPolicyList
+	var configMaps corev1.ConfigMapList
+	lists := []client.ObjectList{&gateways, &routes, &services, &namespaces, &slices, &secrets}
+	if r.Kinds.BackendTLSPolicy {
+		lists = append(lists, &policies, &configMaps)
+	}
+	if r.Kinds.GRPCRoute {
+		lists = append(lists, &grpcRoutes)
+	}
+	if r.Kinds.TLSRoute {
+		lists = append(lists, &tlsRoutes)
+	}
+	switch r.Kinds.ReferenceGrant {
+	case "v1":
+		lists = append(lists, &grants)
+	case "v1beta1":
+		lists = append(lists, &grantsBeta)
+	}
+	for _, l := range lists {
+		if err := r.List(ctx, l); err != nil {
+			return reconcile.Result{}, err
+		}
+	}
+	// v1beta1 ReferenceGrant is the v1 type under another version.
+	for _, g := range grantsBeta.Items {
+		grants.Items = append(grants.Items, gwv1.ReferenceGrant(g))
+	}
+
+	in := compile.Input{
+		Services:        map[types.NamespacedName]*corev1.Service{},
+		NamespaceLabels: map[string]map[string]string{},
+		Secrets:         map[types.NamespacedName]*corev1.Secret{},
+		ConfigMaps:      map[types.NamespacedName]*corev1.ConfigMap{},
+	}
+	for i := range policies.Items {
+		in.BackendTLSPolicies = append(in.BackendTLSPolicies, &policies.Items[i])
+	}
+	for i := range configMaps.Items {
+		cm := &configMaps.Items[i]
+		in.ConfigMaps[types.NamespacedName{Namespace: cm.Namespace, Name: cm.Name}] = cm
+	}
+	// The manager caches only TLS Secrets (see SecretCache).
+	for i := range secrets.Items {
+		s := &secrets.Items[i]
+		in.Secrets[types.NamespacedName{Namespace: s.Namespace, Name: s.Name}] = s
+	}
+	for i := range routes.Items {
+		in.HTTPRoutes = append(in.HTTPRoutes, &routes.Items[i])
+	}
+	for i := range grpcRoutes.Items {
+		in.GRPCRoutes = append(in.GRPCRoutes, &grpcRoutes.Items[i])
+	}
+	for i := range tlsRoutes.Items {
+		in.TLSRoutes = append(in.TLSRoutes, &tlsRoutes.Items[i])
+	}
+	for i := range grants.Items {
+		in.ReferenceGrants = append(in.ReferenceGrants, &grants.Items[i])
+	}
+	for i := range services.Items {
+		s := &services.Items[i]
+		in.Services[types.NamespacedName{Namespace: s.Namespace, Name: s.Name}] = s
+	}
+	for _, ns := range namespaces.Items {
+		in.NamespaceLabels[ns.Name] = ns.Labels
+	}
+	var sliceList []*discoveryv1.EndpointSlice
+	for i := range slices.Items {
+		sliceList = append(sliceList, &slices.Items[i])
+	}
+
+	routeStatus := map[types.NamespacedName][]compile.ParentStatus{}
+	grpcRouteStatus := map[types.NamespacedName][]compile.ParentStatus{}
+	tlsRouteStatus := map[types.NamespacedName][]compile.ParentStatus{}
+	policyStatus := map[types.NamespacedName][]policyAncestor{}
+	var errs []error
+	for i := range gateways.Items {
+		gw := &gateways.Items[i]
+		if !classes[string(gw.Spec.GatewayClassName)] || !gw.DeletionTimestamp.IsZero() {
+			continue
+		}
+		gin := in
+		gin.Gateway = gw
+		out := compile.Compile(gin)
+		eps := compile.EndpointSets(out.Backends, in.Services, sliceList)
+		if err := Publish(r.Cache, gw.Namespace+"/"+gw.Name, out, eps); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		for k, v := range out.HTTPRouteStatuses {
+			routeStatus[k] = append(routeStatus[k], v...)
+		}
+		for k, v := range out.GRPCRouteStatuses {
+			grpcRouteStatus[k] = append(grpcRouteStatus[k], v...)
+		}
+		for k, v := range out.TLSRouteStatuses {
+			tlsRouteStatus[k] = append(tlsRouteStatus[k], v...)
+		}
+		for k, v := range out.PolicyStatuses {
+			policyStatus[k] = append(policyStatus[k], policyAncestor{gateway: gw, conditions: v})
+		}
+
+		var dep *appsv1.Deployment
+		var svc *corev1.Service
+		if len(out.Listeners) > 0 {
+			dep, svc, err = r.provision(ctx, gw, out.Listeners)
+			if err := retryable(err, &requeue); err != nil {
+				errs = append(errs, err)
+			}
+		}
+		status := gatewayStatus(gw, out, dep, svc)
+		if !equality.Semantic.DeepEqual(status, gw.Status) {
+			gw.Status = status
+			if err := retryable(r.Status().Update(ctx, gw), &requeue); err != nil {
+				errs = append(errs, fmt.Errorf("gateway %s/%s status: %w", gw.Namespace, gw.Name, err))
+			}
+		}
+	}
+
+	if r.Published != nil {
+		r.published.Do(func() { close(r.Published) })
+	}
+
+	for i := range routes.Items {
+		rt := routes.Items[i].DeepCopy()
+		if err := r.writeRouteStatus(ctx, rt, &rt.Status.RouteStatus, routeStatus, &requeue); err != nil {
+			errs = append(errs, fmt.Errorf("httproute %s/%s status: %w", rt.Namespace, rt.Name, err))
+		}
+	}
+	for i := range grpcRoutes.Items {
+		rt := grpcRoutes.Items[i].DeepCopy()
+		if err := r.writeRouteStatus(ctx, rt, &rt.Status.RouteStatus, grpcRouteStatus, &requeue); err != nil {
+			errs = append(errs, fmt.Errorf("grpcroute %s/%s status: %w", rt.Namespace, rt.Name, err))
+		}
+	}
+	for i := range tlsRoutes.Items {
+		rt := tlsRoutes.Items[i].DeepCopy()
+		if err := r.writeRouteStatus(ctx, rt, &rt.Status.RouteStatus, tlsRouteStatus, &requeue); err != nil {
+			errs = append(errs, fmt.Errorf("tlsroute %s/%s status: %w", rt.Namespace, rt.Name, err))
+		}
+	}
+	for i := range policies.Items {
+		p := policies.Items[i].DeepCopy()
+		ours := policyStatus[types.NamespacedName{Namespace: p.Namespace, Name: p.Name}]
+		ancestors := policyAncestors(p.Status.Ancestors, ours, r.ControllerName, p.Generation)
+		if equality.Semantic.DeepEqual(ancestors, p.Status.Ancestors) || (len(ancestors) == 0 && len(p.Status.Ancestors) == 0) {
+			continue
+		}
+		p.Status.Ancestors = ancestors
+		if err := retryable(r.Status().Update(ctx, p), &requeue); err != nil {
+			errs = append(errs, fmt.Errorf("backendtlspolicy %s/%s status: %w", p.Namespace, p.Name, err))
+		}
+	}
+
+	if err := errors.Join(errs...); err != nil {
+		slog.Error("reconcile", "err", err)
+		return reconcile.Result{}, err
+	}
+	if requeue {
+		// A write lost a race with another change; its watch event may
+		// already have been handled, so try again shortly.
+		return reconcile.Result{RequeueAfter: 200 * time.Millisecond}, nil
+	}
+	return reconcile.Result{}, nil
+}
+
+// writeRouteStatus merges this controller's parent statuses into a route
+// and writes them when they changed. st points into obj.
+func (r *Reconciler) writeRouteStatus(ctx context.Context, obj client.Object, st *gwv1.RouteStatus,
+	computed map[types.NamespacedName][]compile.ParentStatus, requeue *bool) error {
+	ours := computed[types.NamespacedName{Namespace: obj.GetNamespace(), Name: obj.GetName()}]
+	parents := routeParents(st.Parents, ours, r.ControllerName, obj.GetGeneration())
+	if equality.Semantic.DeepEqual(parents, st.Parents) || (len(parents) == 0 && len(st.Parents) == 0) {
+		return nil
+	}
+	st.Parents = parents
+	return retryable(r.Status().Update(ctx, obj), requeue)
+}
+
+// retryable drops the errors a later pass resolves by itself: a conflict
+// (flagged for a requeue) and an object deleted since it was read.
+func retryable(err error, requeue *bool) error {
+	switch {
+	case err == nil, apierrors.IsNotFound(err):
+		return nil
+	case apierrors.IsConflict(err):
+		*requeue = true
+		return nil
+	}
+	return err
+}
+
+// acceptClasses marks our GatewayClasses Accepted and returns their names.
+func (r *Reconciler) acceptClasses(ctx context.Context, requeue *bool) (map[string]bool, error) {
+	var list gwv1.GatewayClassList
+	if err := r.List(ctx, &list); err != nil {
+		return nil, err
+	}
+	names := map[string]bool{}
+	for i := range list.Items {
+		gc := &list.Items[i]
+		if gc.Spec.ControllerName != r.ControllerName {
+			continue
+		}
+		names[gc.Name] = true
+		st := *gc.Status.DeepCopy()
+		setCondition(&st.Conditions, string(gwv1.GatewayClassConditionStatusAccepted), true, string(gwv1.GatewayClassReasonAccepted), "", gc.Generation)
+		setCondition(&st.Conditions, string(gwv1.GatewayClassConditionStatusSupportedVersion), true, string(gwv1.GatewayClassReasonSupportedVersion), "", gc.Generation)
+		if !equality.Semantic.DeepEqual(st, gc.Status) {
+			gc.Status = st
+			if err := retryable(r.Status().Update(ctx, gc), requeue); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return names, nil
+}

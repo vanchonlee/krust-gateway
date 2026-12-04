@@ -1,0 +1,22 @@
+[package]
+name = "gw-proxy"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+arc-swap.workspace = true
+async-trait.workspace = true
+bytes.workspace = true
+env_logger.workspace = true
+fastrand.workspace = true
+gw-model.workspace = true
+gw-route.workspace = true
+gw-xds-client.workspace = true
+http.workspace = true
+log.workspace = true
+pingora.workspace = true
+tokio = { workspace = true, features = ["net", "io-util", "signal"] }

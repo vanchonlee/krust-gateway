@@ -1,0 +1,141 @@
+# pingora-gateway
+
+A [Kubernetes Gateway API](https://gateway-api.sigs.k8s.io/) implementation
+with a Go controller and a Rust data plane built on
+[Pingora](https://github.com/cloudflare/pingora).
+
+```
+Kubernetes ──watch──▶ controller (Go) ──delta xDS, gw.v1alpha1 types──▶ proxy (Rust, Pingora)
+```
+
+The controller compiles Gateways and their routes into a small protobuf
+contract and serves it over delta xDS; one proxy Deployment per Gateway
+applies it. It passes the upstream Gateway API v1.7.0 conformance suite for
+the `GATEWAY-HTTP`, `GATEWAY-GRPC` and `GATEWAY-TLS` profiles with the
+features it claims ([docs/conformance.md](docs/conformance.md)).
+
+**Status: early (v0.1.0).** Tested on kind, not yet run in production. The
+xDS contract (`gw.v1alpha1`) and the flags may still change.
+
+This project is not affiliated with or endorsed by Cloudflare; it uses
+Pingora as a library.
+
+## Quick start on kind
+
+Needs Docker, [kind](https://kind.sigs.k8s.io/), kubectl, Go and Rust (see
+[Build](#build)).
+
+```sh
+kind create cluster --name pingora-gw
+# Gateway API CRDs of the version the controller is built against
+kubectl apply --server-side -f "$(go -C controller list -m -f '{{.Dir}}' sigs.k8s.io/gateway-api)/config/crd/standard"
+make images                       # pingora-gw-controller:dev, pingora-gw-proxy:dev
+kind load docker-image --name pingora-gw pingora-gw-controller:dev pingora-gw-proxy:dev
+kubectl apply -f deploy/kind/controller.yaml   # controller in gw-system, GatewayClass "pingora"
+kubectl apply -f deploy/kind/smoke.yaml        # a Gateway, an HTTPRoute and an echo backend
+kubectl -n smoke port-forward svc/pingora-edge 8080:80 &
+curl -s localhost:8080/ | grep -i x-gateway
+```
+
+`test/conformance/run.sh` does all of this and runs the conformance suite.
+It creates or reuses the kind cluster `pingora-gw` and only ever uses
+`.kind/kubeconfig`, never your default kubeconfig.
+
+## What works
+
+| Area | State |
+| --- | --- |
+| Gateway | HTTP, HTTPS (TLS terminated by the proxy, certificate chosen by SNI) and TLS passthrough listeners; listener isolation, hostname intersection, allowedRoutes, ReferenceGrant, status. |
+| HTTPRoute | Path, header, query, method and port matching; weights; header modifiers; redirects; URL rewrites; request and backend timeouts; retries on status codes and connection errors. |
+| GRPCRoute | Method matching, header modifiers, named rules; h2c on plain ports. |
+| TLSRoute | Passthrough by SNI. |
+| BackendTLSPolicy | CA bundles or system roots, hostname or subjectAltName checks, conflicts, status. |
+| Proxy | Prometheus metrics, JSON access log, in-flight limit sized from the container's memory. |
+| Not yet | TCP/UDP routes, TLSRoute terminate mode, mirrors, CORS, ExternalAuth (rules using it answer 500), session persistence, ListenerSet, frontend mTLS, WebSocket. |
+
+Per-feature detail and where each piece lives: [docs/conformance.md](docs/conformance.md).
+
+## Layout
+
+| Path | Language | What |
+| --- | --- | --- |
+| `api/gw/v1alpha1` | protobuf | Resources sent over xDS. The only contract between the two sides. |
+| `docs/conformance.md` | | Every Gateway API conformance feature and where it is implemented. |
+| `controller/internal/compile` | Go | Gateway API → resources. Deterministic, no API server calls. |
+| `controller/internal/xds` | Go | Delta xDS server on go-control-plane, one `LinearCache` per Gateway and type. |
+| `controller/internal/xdsauth` | Go | xDS security: CA and server certificate, ServiceAccount token check bound to the node ID. |
+| `controller/internal/controller` | Go | Watches the cluster, provisions proxies, writes status. |
+| `controller/cmd/gw-controller` | Go | Controller binary. |
+| `controller/gen` | Go | Generated from `api/`. Committed; `make check-gen` keeps it in sync. |
+| `proxy/crates/gw-model` | Rust | Types generated from `api/` at build time (protox, no protoc needed). |
+| `proxy/crates/gw-match` | Rust | Route lookup. No Pingora, no I/O. |
+| `proxy/crates/gw-route` | Rust | What to do with a matched request: respond, or forward where and with which edits. No Pingora, no I/O. |
+| `proxy/crates/gw-xds-client` | Rust | Delta xDS client. |
+| `proxy/crates/gw-proxy` | Rust | Proxy binary on Pingora. |
+| `tools` | Go | Pins `buf`, kept apart so its dependencies never move the controller's. |
+| `test/local` | | Controller, proxy and an echo backend on one machine, checked with curl. |
+| `test/conformance` | Go | Upstream conformance suite as a Job in kind. Own module. |
+| `deploy/kind`, `build` | | Controller manifests and Dockerfiles for kind. |
+
+## Build
+
+Needs Go (the version in `controller/go.mod`; `GOTOOLCHAIN=auto` fetches it),
+Rust 1.88+, and clang + cmake for BoringSSL.
+
+```sh
+make gen        # regenerate controller/gen from api/
+make lint       # buf lint, go vet, clippy -D warnings
+make test
+make build
+make e2e-local  # controller -static + proxy + echo backend, checked with curl
+make images     # container images for one platform (PLATFORM=linux/amd64 for x86 nodes)
+test/conformance/run.sh   # Gateway API conformance on a local kind cluster
+```
+
+## Configuration
+
+Controller flags (`gw-controller -h` lists them all):
+
+| Flag | Default | What |
+| --- | --- | --- |
+| `-controller-name` | `github.com/vanchonlee/pingora-gateway` | `spec.controllerName` of the GatewayClasses it owns. |
+| `-proxy-image` | `pingora-gw-proxy:dev` | Image of the proxy Deployments. |
+| `-xds-address` | `https://gw-controller.gw-system:18000` | How proxies reach the controller. |
+| `-gateway-namespaces`, `-backend-namespaces` | all | Limit what is watched, so RBAC can be Roles. |
+| `-proxy-cpu`, `-proxy-memory`, `-proxy-node-selector` | none | Proxy pod resources and placement. |
+| `-xds-insecure` | false | Plaintext xDS without token checks; see below. |
+
+The proxy is configured by the controller through `GW_*` environment
+variables, documented at the top of `proxy/crates/gw-proxy/src/main.rs`.
+
+## xDS security
+
+xDS carries listener private keys, so in a cluster it is authenticated both
+ways (`controller/internal/xdsauth`):
+
+- **TLS.** On first start the controller creates a CA in the Secret
+  `gw-xds-ca` of its own namespace (`-xds-ca-secret`, `-namespace` or
+  `$POD_NAMESPACE`); replicas share it. It issues itself a server certificate
+  for the host of `-xds-address` (renewed in memory), and hands proxies the CA
+  certificate (`GW_XDS_CA`), the only one they trust for xDS.
+- **Proxy identity.** Each Gateway's proxies run as their own ServiceAccount
+  (`pingora-<gateway>`, no API token mounted) and present a projected token
+  for the audience `gw-xds` (`-xds-audience`), re-read on every connection.
+  The controller checks it with TokenReview, and every request on the stream
+  may only name that Gateway's node ID; anything else is refused before the
+  xDS server reads it.
+
+The controller needs RBAC to create TokenReviews, ServiceAccounts in Gateway
+namespaces, and the CA Secret in its own namespace; `deploy/kind` has it.
+`-xds-insecure` turns all of this off (plaintext, no token check, an
+`http://` address), as does `-static` mode, which has no cluster to check
+tokens against and is meant for one machine (`make e2e-local`).
+
+## Contributing
+
+Issues and pull requests are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md).
+Report security problems privately as described in [SECURITY.md](SECURITY.md).
+
+## License
+
+[Apache License 2.0](LICENSE).

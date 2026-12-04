@@ -1,0 +1,6 @@
+/bin/
+/proxy/target/
+*.test
+.DS_Store
+/.kind/
+/proxy/vendor/

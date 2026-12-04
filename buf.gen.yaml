@@ -1,0 +1,7 @@
+version: v2
+clean: true
+plugins:
+  # Built from the version pinned in controller/go.mod by `make tools`.
+  - local: bin/protoc-gen-go
+    out: controller/gen
+    opt: paths=source_relative

@@ -1,0 +1,47 @@
+# Contributing
+
+Thanks for your interest. Bug reports, conformance gaps and pull requests are
+all welcome.
+
+## Before you start
+
+- For anything larger than a small fix, open an issue first so the approach
+  can be agreed before you write the code.
+- A Gateway API feature counts as done only when its upstream conformance
+  tests pass. [docs/conformance.md](docs/conformance.md) tracks each feature
+  across the three places it can land: controller, contract
+  (`api/gw/v1alpha1`) and proxy.
+
+## Development
+
+See [Build](README.md#build) for the tool versions. Before sending a pull
+request:
+
+```sh
+make check-gen   # controller/gen matches api/
+make lint        # buf lint, go vet, clippy -D warnings
+make test
+make e2e-local   # controller, proxy and an echo backend on this machine
+```
+
+Changes that affect routing or status should also pass
+`test/conformance/run.sh` (needs Docker and kind). CI runs everything above
+except the conformance suite.
+
+## Guidelines
+
+- Keep the contract small: resolve what you can in the controller
+  (references, hostnames, status) and send the proxy only what it needs at
+  request time.
+- `compile` stays deterministic and free of API server calls; give it tests
+  with plain objects.
+- `gw-match` and `gw-route` have no Pingora and no I/O, so most proxy
+  behaviour can be unit tested there.
+- Changes to `api/gw/v1alpha1` go through `make gen`, and the generated Go
+  code is committed.
+- Write comments that explain why, not what.
+
+## License
+
+By contributing you agree that your contributions are licensed under the
+[Apache License 2.0](LICENSE).

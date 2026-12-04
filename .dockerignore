@@ -1,0 +1,5 @@
+proxy/target
+bin/*
+!bin/linux
+.kind
+.git

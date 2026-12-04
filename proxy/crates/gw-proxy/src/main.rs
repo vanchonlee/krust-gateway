@@ -1,0 +1,631 @@
+//! The proxy binary: Pingora applying the routes in a [`Config`] snapshot.
+//!
+//! Per request: route with gw-route, then either answer (404, 500, 503,
+//! redirect) or forward to a round-robin endpoint of the chosen backend, with
+//! the rule's header and URL edits. HTTPS ports terminate TLS with the
+//! certificate matching the client's SNI. TLS ports pass connections
+//! through to the TLSRoute backend chosen by SNI (see `passthrough`). Timeouts and retries follow the
+//! rule (see gw_route::attempts); a timeout answers 504. Backends with a
+//! BackendTLSPolicy are reached over TLS (see `upstream_tls`). Not applied
+//! yet: mirrors, CORS, ExternalAuth (fails closed), session persistence.
+//!
+//! The snapshot comes from the controller over delta xDS (gw-xds-client), on
+//! a thread of its own. No listener port is opened before the first complete
+//! snapshot, so the pod is not ready, and no connection is accepted, while
+//! the proxy has no routes or certificates. Settings come from the
+//! environment, since Pingora owns the command line:
+//!
+//! - `GW_XDS_ADDRESS`: controller xDS address, default "http://127.0.0.1:18000";
+//!   "https://…" in a cluster
+//! - `GW_XDS_CA`: PEM CA certificate the controller's certificate must chain
+//!   to; required with an https address. Set by the controller.
+//! - `GW_XDS_TOKEN_FILE`: file holding the ServiceAccount token sent to the
+//!   controller as a bearer token, read again on every connection. Set by the
+//!   controller to a projected token for the xDS audience.
+//! - `GW_NODE_ID`: "<namespace>/<gateway>", required
+//! - `GW_LISTEN_PORTS`: comma-separated Gateway listener ports, each followed
+//!   by "/https" when it terminates TLS or "/tls" for TLS passthrough, e.g.
+//!   "80,443/https,8443/tls"; default "8080".
+//! - `GW_THREADS`: worker threads per listener port; default the CPUs the
+//!   container may use (its cgroup CPU limit, else the machine's).
+//!   The controller sets them from the Gateway; a port change restarts the pod.
+//! - `GW_MAX_IN_FLIGHT`: requests and passthrough connections handled at
+//!   once; past it requests get 503 (see `limit`). Default from the
+//!   container's memory limit; 0 means none.
+//! - `GW_METRICS_PORT`: port serving Prometheus `/metrics` (see `metrics`);
+//!   default 9091, 0 turns it off.
+//! - `GW_ACCESS_LOG`: "off" turns off the JSON access log on stdout (see
+//!   `access_log`).
+
+mod access_log;
+mod limit;
+mod metrics;
+mod passthrough;
+mod tls;
+mod upstream_tls;
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use arc_swap::ArcSwap;
+use async_trait::async_trait;
+use gw_model::v1alpha1::{AppProtocol, Backend, Cert, EndpointSet, HttpRouteTable, Listener, TlsRouteTable};
+use gw_route::attempts::{Attempts, Failure};
+use gw_route::{Config, Decision, EditHeaders, EditRequest, Forward, Response, Scheme};
+use gw_xds_client::{Client, Resources};
+use http::{HeaderName, HeaderValue, Uri};
+use log::{info, warn};
+use pingora::apps::HttpServerOptions;
+use pingora::http::{RequestHeader, ResponseHeader};
+use pingora::listeners::tls::TlsSettings;
+use pingora::protocols::Digest;
+use pingora::proxy::FailToProxy;
+use pingora::{ErrorSource, ErrorType};
+use pingora::prelude::*;
+use metrics::{METRICS, labels};
+use tls::{CertStore, SniCerts};
+use upstream_tls::{SanVerdict, UpstreamTls, UpstreamTlsStore};
+
+/// Everything the controller sent, as one unit: a request or connection
+/// takes one snapshot and never sees two configurations.
+#[derive(Default)]
+pub struct Snapshot {
+    pub routes: Config,
+    pub upstream_tls: UpstreamTlsStore,
+}
+
+struct GatewayProxy {
+    port: u16,
+    scheme: Scheme,
+    config: Arc<ArcSwap<Snapshot>>,
+    access_log: bool,
+}
+
+/// Per-request state. The snapshot is taken once at the start, so a request
+/// never sees two configurations, retries included.
+struct Ctx {
+    config: Arc<Snapshot>,
+    forward: Option<Forward>,
+    attempts: Option<Attempts>,
+    /// End of the current attempt, when it has a time limit.
+    attempt_deadline: Option<Instant>,
+    /// Set once the response header goes downstream: no retry after that.
+    responded: bool,
+    /// When the request header was read.
+    start: Instant,
+    /// The place under the in-flight limit; None when refused, or before
+    /// request_filter.
+    admitted: Option<limit::Admitted>,
+    /// The request as the client sent it, before route edits, for the access log.
+    method: String,
+    authority: String,
+    path: String,
+    /// Endpoint of the last attempt, and how many attempts were made.
+    upstream: Option<SocketAddr>,
+    tries: u32,
+}
+
+/// The error a response filter raises to have Pingora retry the request.
+const RETRY_STATUS: ErrorType = ErrorType::Custom("retry on status");
+
+/// Highest number of attempts per request Pingora allows; each rule's own
+/// limit applies below it.
+const MAX_ATTEMPTS: usize = 64;
+
+#[async_trait]
+impl ProxyHttp for GatewayProxy {
+    type CTX = Ctx;
+
+    fn new_ctx(&self) -> Ctx {
+        Ctx {
+            config: self.config.load_full(),
+            forward: None,
+            attempts: None,
+            attempt_deadline: None,
+            responded: false,
+            start: Instant::now(),
+            admitted: None,
+            method: String::new(),
+            authority: String::new(),
+            path: String::new(),
+            upstream: None,
+            tries: 0,
+        }
+    }
+
+    async fn request_filter(&self, session: &mut Session, ctx: &mut Ctx) -> Result<bool> {
+        if self.access_log {
+            let req = session.req_header();
+            ctx.method = req.method.to_string();
+            ctx.authority = authority(req).to_string();
+            ctx.path = req.uri.path().to_string();
+        }
+        ctx.admitted = limit::try_admit();
+        if ctx.admitted.is_none() {
+            METRICS.rejected.with(&labels(&[("port", &self.port.to_string()), ("kind", "http")])).inc();
+            let mut header = ResponseHeader::build(503, Some(2))?;
+            header.insert_header(http::header::RETRY_AFTER, "1")?;
+            header.insert_header(http::header::CONTENT_LENGTH, "0")?;
+            session.write_response_header(Box::new(header), true).await?;
+            return Ok(true);
+        }
+        match ctx.config.routes.decide(self.port, self.scheme, session.req_header(), fastrand::u64(..)) {
+            Decision::Respond(r) => {
+                respond(session, r).await?;
+                Ok(true)
+            }
+            Decision::Forward(f) => {
+                // Edits to the downstream header carry over to the upstream
+                // request Pingora builds from it.
+                f.edit_request(&mut ReqHeader(session.req_header_mut()));
+                if f.rule().retry.is_some() {
+                    // Keep the request body so a retry can send it again.
+                    session.as_mut().enable_retry_buffering();
+                }
+                ctx.attempts = Some(Attempts::new(f.rule(), Instant::now()));
+                ctx.forward = Some(f);
+                Ok(false)
+            }
+        }
+    }
+
+    async fn upstream_peer(&self, _session: &mut Session, ctx: &mut Ctx) -> Result<Box<HttpPeer>> {
+        let (Some(f), Some(attempts)) = (&ctx.forward, &mut ctx.attempts) else {
+            return Error::e_explain(ErrorType::InternalError, "no route decision");
+        };
+        let Ok((wait, limit)) = attempts.begin(Instant::now()) else {
+            return Error::e_explain(ErrorType::HTTPStatus(504), "request timeout");
+        };
+        if !wait.is_zero() {
+            tokio::time::sleep(wait).await;
+        }
+        let Some(addr) = f.upstream.pick() else {
+            return Error::e_explain(ErrorType::HTTPStatus(503), format!("backend {} has no ready endpoint", f.upstream.backend.name));
+        };
+        ctx.upstream = Some(addr);
+        ctx.tries += 1;
+        let mut peer = match ctx.config.upstream_tls.get(&f.upstream.backend.name) {
+            None => HttpPeer::new(addr, false, String::new()),
+            Some(UpstreamTls::Unusable) => {
+                return Error::e_explain(
+                    ErrorType::HTTPStatus(500),
+                    format!("backend {}: BackendTLSPolicy has no usable CA", f.upstream.backend.name),
+                );
+            }
+            Some(UpstreamTls::Tls(t)) => {
+                let mut peer = HttpPeer::new(addr, true, t.sni.clone());
+                let o = &mut peer.options;
+                o.verify_cert = true;
+                // With subjectAltNames the hostname is for SNI only; the
+                // hook checks the SANs instead.
+                o.verify_hostname = t.san_hook.is_none();
+                o.ca = t.ca.clone();
+                o.upstream_tls_handshake_complete_hook = t.san_hook.clone();
+                peer.group_key = t.group_key;
+                peer
+            }
+        };
+        ctx.attempt_deadline = limit.map(|l| Instant::now() + l);
+        if let Some(l) = limit {
+            // Each I/O step gets the whole remaining time; the body filter
+            // checks the total.
+            let o = &mut peer.options;
+            o.connection_timeout = Some(l);
+            o.total_connection_timeout = Some(l);
+            o.read_timeout = Some(l);
+            o.write_timeout = Some(l);
+        }
+        if matches!(f.upstream.backend.app_protocol(), AppProtocol::H2c | AppProtocol::H2) {
+            // HTTP/2 only: prior knowledge in plaintext, ALPN h2 over TLS.
+            peer.options.set_http_version(2, 2);
+        }
+        Ok(Box::new(peer))
+    }
+
+    async fn connected_to_upstream(
+        &self,
+        _session: &mut Session,
+        _reused: bool,
+        peer: &HttpPeer,
+        #[cfg(unix)] _fd: std::os::unix::io::RawFd,
+        #[cfg(windows)] _sock: std::os::windows::io::RawSocket,
+        digest: Option<&Digest>,
+        _ctx: &mut Ctx,
+    ) -> Result<()> {
+        // A pooled connection keeps the verdict of its handshake.
+        if peer.options.upstream_tls_handshake_complete_hook.is_some() {
+            let verdict = digest.and_then(|d| d.ssl_digest.as_ref()).and_then(|t| t.extension.get::<SanVerdict>());
+            if verdict != Some(&SanVerdict(true)) {
+                // An upstream error, so the client gets 502 as for any
+                // other certificate the policy rejects.
+                return Err(Error::explain(
+                    ErrorType::TLSHandshakeFailure,
+                    format!("{peer}: certificate matches none of the BackendTLSPolicy subjectAltNames"),
+                )
+                .into_up());
+            }
+        }
+        Ok(())
+    }
+
+    async fn upstream_response_filter(&self, _session: &mut Session, upstream: &mut ResponseHeader, ctx: &mut Ctx) -> Result<()> {
+        let status = upstream.status.as_u16();
+        if let Some(a) = &mut ctx.attempts
+            && a.retry_status(status, Instant::now())
+        {
+            // Nothing has gone downstream yet: fail this attempt so Pingora
+            // calls upstream_peer again.
+            let mut e = Error::explain(RETRY_STATUS, format!("upstream answered {status}"));
+            e.set_retry(true);
+            return Err(e.into_up());
+        }
+        Ok(())
+    }
+
+    async fn response_filter(&self, _session: &mut Session, upstream: &mut ResponseHeader, ctx: &mut Ctx) -> Result<()> {
+        ctx.responded = true;
+        if let Some(f) = &ctx.forward {
+            f.edit_response(&mut RespHeader(upstream));
+        }
+        Ok(())
+    }
+
+    fn upstream_response_body_filter(
+        &self,
+        _session: &mut Session,
+        _body: &mut Option<bytes::Bytes>,
+        _end: bool,
+        ctx: &mut Ctx,
+    ) -> Result<Option<Duration>> {
+        // Read timeouts bound each read; this bounds the whole attempt.
+        let now = Instant::now();
+        if ctx.attempt_deadline.is_some_and(|d| now >= d) {
+            return Error::e_explain(ErrorType::ReadTimedout, "backend request timeout").map_err(|e| e.into_up());
+        }
+        Ok(None)
+    }
+
+    fn fail_to_connect(&self, _session: &mut Session, _peer: &HttpPeer, ctx: &mut Ctx, mut e: Box<Error>) -> Box<Error> {
+        let retry = ctx.attempts.as_mut().is_some_and(|a| a.retry_failure(failure(&e), Instant::now()));
+        e.set_retry(retry);
+        e
+    }
+
+    fn error_while_proxy(&self, peer: &HttpPeer, session: &mut Session, e: Box<Error>, ctx: &mut Ctx, _reused: bool) -> Box<Error> {
+        let mut e = e.more_context(format!("Peer: {peer}"));
+        // Retrying is only safe while nothing went downstream and the whole
+        // request body is still at hand.
+        let retry = !ctx.responded
+            && !session.as_ref().retry_buffer_truncated()
+            && (*e.etype() == RETRY_STATUS
+                || ctx.attempts.as_mut().is_some_and(|a| a.retry_failure(failure(&e), Instant::now())));
+        e.set_retry(retry);
+        e
+    }
+
+    async fn fail_to_proxy(&self, session: &mut Session, e: &Error, ctx: &mut Ctx) -> FailToProxy {
+        let code = match (e.etype(), e.esource()) {
+            (ErrorType::HTTPStatus(code), _) => *code,
+            (_, ErrorSource::Upstream) if failure(e) == Failure::Timeout => 504,
+            _ if ctx.attempts.as_ref().is_some_and(|a| a.expired(Instant::now())) => 504,
+            (_, ErrorSource::Upstream) => 502,
+            (ErrorType::WriteError | ErrorType::ReadError | ErrorType::ConnectionClosed, ErrorSource::Downstream) => 0,
+            (_, ErrorSource::Downstream) => 400,
+            _ => 500,
+        };
+        // A response already started cannot be replaced; the connection is
+        // dropped instead.
+        if code > 0
+            && !ctx.responded
+            && let Err(err) = session.respond_error(code).await
+        {
+            warn!("sending error response: {err}");
+        }
+        FailToProxy { error_code: code, can_reuse_downstream: false }
+    }
+
+    async fn logging(&self, session: &mut Session, e: Option<&Error>, ctx: &mut Ctx) {
+        let duration = ctx.start.elapsed();
+        let status = session.as_ref().response_written().map_or(0, |r| r.status.as_u16());
+        let bytes_sent = session.as_ref().body_bytes_sent();
+        let (route, backend) = match &ctx.forward {
+            Some(f) => {
+                let src = f.rule().source.as_ref();
+                (src.map_or(String::new(), |r| format!("{}/{}", r.namespace, r.name)), f.upstream.backend.name.as_str())
+            }
+            None => (String::new(), ""),
+        };
+        let port = self.port.to_string();
+        let code = status.to_string();
+        METRICS.requests.with(&labels(&[("port", &port), ("route", &route), ("backend", backend), ("code", &code)])).inc();
+        let by_route = labels(&[("port", &port), ("route", &route)]);
+        METRICS.duration.with(&by_route).observe(duration);
+        METRICS.response_bytes.with(&by_route).add(bytes_sent as u64);
+        if self.access_log {
+            access_log::Entry {
+                port: self.port,
+                client: session.as_ref().client_addr().map(|a| a.to_string()),
+                method: &ctx.method,
+                authority: &ctx.authority,
+                path: &ctx.path,
+                proto: if session.as_ref().is_http2() { "HTTP/2" } else { "HTTP/1.1" },
+                status,
+                duration,
+                bytes_sent,
+                route: &route,
+                backend,
+                upstream: ctx.upstream.map(|a| a.to_string()),
+                attempts: ctx.tries,
+                error: match e {
+                    Some(e) => Some(e.etype().as_str().to_string()),
+                    None if ctx.admitted.is_none() => Some("overloaded".into()),
+                    None => None,
+                },
+            }
+            .write();
+        }
+    }
+}
+
+/// The request's host: the URI authority (HTTP/2), else the Host header.
+fn authority(req: &RequestHeader) -> &str {
+    req.uri
+        .authority()
+        .map(|a| a.as_str())
+        .or_else(|| req.headers.get(http::header::HOST).and_then(|h| h.to_str().ok()))
+        .unwrap_or("")
+}
+
+async fn respond(session: &mut Session, r: Response) -> Result<()> {
+    let mut header = ResponseHeader::build(r.status, Some(r.headers.len() + 1))?;
+    for (name, value) in r.headers {
+        header.insert_header(name, value)?;
+    }
+    header.insert_header(http::header::CONTENT_LENGTH, "0")?;
+    session.write_response_header(Box::new(header), true).await
+}
+
+/// Lets gw-route edit Pingora's request header. Values were validated when
+/// the config was built, so a failed edit means a bug and is only logged.
+struct ReqHeader<'a>(&'a mut RequestHeader);
+
+impl EditHeaders for ReqHeader<'_> {
+    fn set_header(&mut self, name: &HeaderName, value: &HeaderValue) {
+        if let Err(e) = self.0.insert_header(name.clone(), value.clone()) {
+            warn!("set request header {name}: {e}");
+        }
+    }
+    fn append_header(&mut self, name: &HeaderName, value: &HeaderValue) {
+        if let Err(e) = self.0.append_header(name.clone(), value.clone()) {
+            warn!("append request header {name}: {e}");
+        }
+    }
+    fn remove_header(&mut self, name: &HeaderName) {
+        self.0.remove_header(name);
+    }
+}
+
+impl EditRequest for ReqHeader<'_> {
+    fn uri(&self) -> &Uri {
+        &self.0.uri
+    }
+    fn set_uri(&mut self, uri: Uri) {
+        self.0.set_uri(uri);
+    }
+}
+
+struct RespHeader<'a>(&'a mut ResponseHeader);
+
+impl EditHeaders for RespHeader<'_> {
+    fn set_header(&mut self, name: &HeaderName, value: &HeaderValue) {
+        if let Err(e) = self.0.insert_header(name.clone(), value.clone()) {
+            warn!("set response header {name}: {e}");
+        }
+    }
+    fn append_header(&mut self, name: &HeaderName, value: &HeaderValue) {
+        if let Err(e) = self.0.append_header(name.clone(), value.clone()) {
+            warn!("append response header {name}: {e}");
+        }
+    }
+    fn remove_header(&mut self, name: &HeaderName) {
+        self.0.remove_header(name);
+    }
+}
+
+/// Keeps the shared snapshots in sync with the controller, on a thread of
+/// its own for the life of the process. `first` is sent once, after the
+/// first snapshot is stored.
+fn run_xds(
+    client: Client,
+    config: Arc<ArcSwap<Snapshot>>,
+    certs: Arc<ArcSwap<CertStore>>,
+    first: tokio::sync::oneshot::Sender<()>,
+) {
+    let mut first = Some(first);
+    // Both are built before either is stored, so a refused update changes
+    // nothing.
+    let build = |res: &Resources| -> Result<(Snapshot, CertStore), String> {
+        let tls_tables = res.all::<TlsRouteTable>()?;
+        let routes = Config::new(res.all::<HttpRouteTable>()?, res.all::<Backend>()?, res.all::<EndpointSet>()?)
+            .and_then(|c| c.with_tls(tls_tables))
+            .map_err(|e| e.to_string())?;
+        let cert_store = CertStore::new(&res.all::<Listener>()?, res.all::<Cert>()?)?;
+        let upstream_tls = UpstreamTlsStore::new(&res.all::<Backend>()?);
+        Ok((Snapshot { routes, upstream_tls }, cert_store))
+    };
+    let apply = move |res: &Resources| {
+        let (snapshot, cert_store) = build(res).inspect_err(|_| {
+            METRICS.config_updates.with(&labels(&[("result", "refused")])).inc();
+        })?;
+        config.store(Arc::new(snapshot));
+        certs.store(Arc::new(cert_store));
+        METRICS.config_applied();
+        if let Some(first) = first.take() {
+            // The receiver is gone only when the process is exiting.
+            let _ = first.send(());
+        }
+        Ok(())
+    };
+    std::thread::Builder::new()
+        .name("xds".into())
+        .spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("xDS runtime");
+            rt.block_on(client.run(apply));
+        })
+        .expect("xDS thread");
+}
+
+/// Blocks until the first snapshot is stored. SIGTERM and SIGINT end the
+/// process meanwhile: Pingora handles them only once it runs, and a process
+/// that is PID 1 in its container ignores signals it has no handler for.
+fn wait_for_first_snapshot(first: tokio::sync::oneshot::Receiver<()>) {
+    use tokio::signal::unix::{SignalKind, signal};
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("startup runtime");
+    rt.block_on(async {
+        let mut term = signal(SignalKind::terminate()).expect("SIGTERM handler");
+        let mut int = signal(SignalKind::interrupt()).expect("SIGINT handler");
+        tokio::select! {
+            r = first => r.expect("xDS thread stopped"),
+            _ = term.recv() => std::process::exit(0),
+            _ = int.recv() => std::process::exit(0),
+        }
+    });
+}
+
+fn main() {
+    env_logger::init();
+    let env = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
+    let node_id = env("GW_NODE_ID").expect("GW_NODE_ID must be <namespace>/<gateway>");
+    let endpoint = env("GW_XDS_ADDRESS").unwrap_or_else(|| "http://127.0.0.1:18000".into());
+    let ports: Vec<(u16, Port)> = env("GW_LISTEN_PORTS")
+        .unwrap_or_else(|| "8080".into())
+        .split(',')
+        .map(|p| parse_port(p).expect("GW_LISTEN_PORTS must be comma-separated ports, each optionally followed by /https or /tls"))
+        .collect();
+
+    let mut server = Server::new(Some(Opt::parse_args())).expect("server config");
+    let conf = Arc::get_mut(&mut server.configuration).expect("server config is not shared yet");
+    conf.max_retries = MAX_ATTEMPTS;
+    // Pingora runs one thread per service unless told otherwise.
+    conf.threads = env("GW_THREADS")
+        .map(|t| t.parse().expect("GW_THREADS must be a positive number"))
+        .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()))
+        .max(1);
+    let threads = conf.threads;
+    server.bootstrap();
+
+    let max_in_flight = match env("GW_MAX_IN_FLIGHT") {
+        Some(v) => v.parse().expect("GW_MAX_IN_FLIGHT must be a number, 0 for no limit"),
+        None => limit::default_max(limit::memory_limit()),
+    };
+    limit::set_max(max_in_flight);
+    let access_log = env("GW_ACCESS_LOG").is_none_or(|v| v != "off");
+    let metrics_port: u16 = env("GW_METRICS_PORT").map_or(9091, |p| p.parse().expect("GW_METRICS_PORT must be a port"));
+
+    let config = Arc::new(ArcSwap::from_pointee(Snapshot::default()));
+    let certs = Arc::new(ArcSwap::from_pointee(CertStore::default()));
+    let (first_tx, first_rx) = tokio::sync::oneshot::channel();
+    let client = Client {
+        endpoint: endpoint.clone(),
+        node_id,
+        token_file: env("GW_XDS_TOKEN_FILE").map(Into::into),
+        ca_pem: env("GW_XDS_CA").map(String::into_bytes),
+    };
+    if let Err(e) = client.check() {
+        panic!("{e}: set GW_XDS_CA");
+    }
+    run_xds(client, config.clone(), certs.clone(), first_tx);
+
+    // One service per port, so each knows the listener port it serves.
+    for &(port, kind) in &ports {
+        let addr = format!("0.0.0.0:{port}");
+        let scheme = match kind {
+            Port::Http => Scheme::Http,
+            Port::Https => Scheme::Https,
+            Port::Tls => {
+                let app = passthrough::Passthrough { port, config: config.clone() };
+                let mut svc = pingora::services::listening::Service::new(format!("tls passthrough {port}"), app);
+                svc.add_tcp(&addr);
+                server.add_service(svc);
+                continue;
+            }
+        };
+        let proxy = GatewayProxy { port, scheme, config: config.clone(), access_log };
+        let mut svc = http_proxy_service(&server.configuration, proxy);
+        match scheme {
+            Scheme::Http => {
+                // HTTP/2 with prior knowledge as well as HTTP/1, for gRPC
+                // over plaintext. Pingora tells them apart by the preface.
+                let mut opts = HttpServerOptions::default();
+                opts.h2c = true;
+                svc.app_logic_mut().expect("proxy app").server_options = Some(opts);
+                svc.add_tcp(&addr);
+            }
+            Scheme::Https => {
+                let mut settings = TlsSettings::with_callbacks(Box::new(SniCerts { port, store: certs.clone() }))
+                    .expect("TLS settings");
+                settings.enable_h2();
+                svc.add_tls_with_settings(&addr, None, settings);
+            }
+        }
+        server.add_service(svc);
+    }
+
+    if ports.iter().any(|&(p, _)| p == metrics_port) {
+        warn!("metrics port {metrics_port} is also a listener port: no metrics served; set GW_METRICS_PORT");
+    } else if metrics_port > 0 {
+        let mut svc = pingora::services::listening::Service::new("metrics".into(), metrics::MetricsApp);
+        svc.add_tcp(&format!("0.0.0.0:{metrics_port}"));
+        server.add_service(svc);
+    }
+
+    info!("waiting for the first configuration from {endpoint}");
+    wait_for_first_snapshot(first_rx);
+    let max = if max_in_flight == 0 { "no limit".to_string() } else { max_in_flight.to_string() };
+    info!("gw-proxy listening on ports {ports:?}, {threads} threads each; in flight: {max}; metrics port: {metrics_port}");
+    server.run_forever();
+}
+
+/// Classifies an attempt's error for the retry policy.
+fn failure(e: &Error) -> Failure {
+    match e.etype() {
+        ErrorType::ConnectTimedout | ErrorType::ReadTimedout | ErrorType::WriteTimedout => Failure::Timeout,
+        _ => Failure::Connection,
+    }
+}
+
+/// What a listener port serves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Port {
+    Http,
+    Https,
+    /// TLS passthrough, routed by SNI.
+    Tls,
+}
+
+/// Parses "80", "443/https" or "443/tls".
+fn parse_port(s: &str) -> Option<(u16, Port)> {
+    let s = s.trim();
+    let (port, kind) = match s.split_once('/') {
+        None => (s, Port::Http),
+        Some((port, "https")) => (port, Port::Https),
+        Some((port, "tls")) => (port, Port::Tls),
+        Some(_) => return None,
+    };
+    Some((port.parse().ok()?, kind))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_listen_ports() {
+        assert_eq!(parse_port("80"), Some((80, Port::Http)));
+        assert_eq!(parse_port(" 443/https"), Some((443, Port::Https)));
+        assert_eq!(parse_port("8443/tls"), Some((8443, Port::Tls)));
+        assert!(parse_port("443/udp").is_none());
+        assert!(parse_port("x").is_none());
+    }
+}

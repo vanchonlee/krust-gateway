@@ -1,0 +1,448 @@
+syntax = "proto3";
+
+// Resources the controller sends to proxies over delta xDS.
+//
+// This file is the only contract between the Go controller and the Rust proxy.
+// Go code is generated into controller/gen, Rust code at build time by
+// proxy/crates/gw-model.
+//
+// It covers the Gateway side of Gateway API v1.7.0, standard and experimental
+// channels: HTTPRoute, GRPCRoute, TLSRoute, TCPRoute, UDPRoute, BackendTLSPolicy
+// and Gateway TLS. Everything the proxy does not need at request time is
+// resolved by the controller and never reaches this file: ListenerSet merging,
+// ReferenceGrant, ClusterTrustBundle and ConfigMap CA sources, hostname
+// intersection, listener isolation, parentRef ports, allowedRoutes, addresses,
+// infrastructure, and status. Mesh is out of scope.
+//
+// Rules for every resource:
+//   - `name` is unique within its type for one Gateway, and is built so the
+//     same input always gives the same name.
+//   - Repeated fields are written in a stable order (sorted, or in Gateway API
+//     precedence order where stated). go-control-plane hashes the serialized
+//     resource for its version, so order changes would look like config changes.
+//   - Fields are only added, never renumbered or repurposed (buf breaking),
+//     once a version has shipped.
+//
+// Type URLs are "type.googleapis.com/gw.v1alpha1.<Message>".
+package gw.v1alpha1;
+
+import "google/protobuf/duration.proto";
+
+option go_package = "github.com/vanchonlee/pingora-gateway/controller/gen/gw/v1alpha1;gwv1alpha1";
+
+// ---------------------------------------------------------------------------
+// Listeners
+
+// Listener is one port on a Gateway. Gateway API listeners that share a port,
+// from the Gateway and its ListenerSets, are merged into one Listener; hostname
+// selection happens in the route tables.
+message Listener {
+  // The port as a decimal string, e.g. "443".
+  string name = 1;
+  uint32 port = 2;
+  Protocol protocol = 3;
+  // Cert resources served on this port, sorted. The proxy picks one by SNI.
+  // Used by HTTPS, and by TLS listeners for TlsRouteTables in terminate mode.
+  repeated string cert_names = 4;
+  // Client certificate validation (Gateway spec.tls.frontend) for this port.
+  // Absent means clients are not asked for a certificate.
+  ClientValidation client_validation = 5;
+}
+
+enum Protocol {
+  PROTOCOL_UNSPECIFIED = 0;
+  PROTOCOL_HTTP = 1;
+  PROTOCOL_HTTPS = 2;
+  // TLS listener for TLSRoute. Each TlsRouteTable says whether its SNI is
+  // terminated or passed through, so one port can mix both.
+  PROTOCOL_TLS = 3;
+  PROTOCOL_TCP = 4;
+  PROTOCOL_UDP = 5;
+}
+
+message ClientValidation {
+  // PEM bundle of CAs that client certificates must chain to.
+  bytes ca_bundle_pem = 1;
+  ClientValidationMode mode = 2;
+}
+
+enum ClientValidationMode {
+  CLIENT_VALIDATION_MODE_UNSPECIFIED = 0;
+  // Reject the handshake without a valid client certificate.
+  CLIENT_VALIDATION_MODE_ALLOW_VALID_ONLY = 1;
+  // Accept a missing or invalid certificate; the request carries that fact.
+  CLIENT_VALIDATION_MODE_ALLOW_INSECURE_FALLBACK = 2;
+}
+
+// ---------------------------------------------------------------------------
+// HTTP and gRPC routes
+
+// HttpRouteTable holds every HTTPRoute and GRPCRoute rule for one hostname on
+// one port, merged and already sorted by Gateway API precedence. The proxy
+// evaluates rules in order and the first match wins; it never re-sorts.
+//
+// The proxy uses exactly one table per request: the exact hostname, else the
+// longest wildcard that covers it, else "*". So a table must already contain
+// every rule that may serve its hostname, in precedence order: rules for less
+// specific route hostnames come after its own ("a.example.com" ends with the
+// rules of "*.example.com", then "*"), but only from the most specific
+// Listener whose hostname matches. Listeners are isolated: a request for
+// "a.example.com" never reaches routes attached to a "*.example.com" Listener
+// when an "a.example.com" Listener exists on the same port.
+message HttpRouteTable {
+  // "<port>/<hostname>", e.g. "443/api.example.com" or "443/*.example.com".
+  string name = 1;
+  uint32 port = 2;
+  // An exact hostname, a wildcard such as "*.example.com" (matches any
+  // subdomain, at any depth), or "*" for any host.
+  string hostname = 3;
+  repeated HttpRule rules = 4;
+  // Listener filters (Gateway listener spec.filters), run on every request
+  // for this table before route matching.
+  repeated HttpFilter listener_filters = 5;
+}
+
+// HttpRule is one match of one route rule. A rule with several matches
+// becomes several HttpRules, because precedence is decided per match. A
+// GRPCRoute method match is compiled to a path match on "/<service>/<method>".
+message HttpRule {
+  RouteRef source = 1;
+  HttpMatch match = 2;
+  repeated HttpFilter filters = 3;
+  // Empty with no redirect filter means the rule answers 500, as Gateway API
+  // requires when no backend is valid.
+  repeated WeightedBackend backends = 4;
+  Timeouts timeouts = 5;
+  Retry retry = 6;
+  SessionPersistence session_persistence = 7;
+}
+
+// RouteRef points back to the route, for status, metrics and "explain".
+message RouteRef {
+  RouteKind kind = 1;
+  string namespace = 2;
+  string name = 3;
+  uint32 rule_index = 4;
+  uint32 match_index = 5;
+  // The rule's name (GEP-995), empty when unnamed.
+  string rule_name = 6;
+}
+
+enum RouteKind {
+  ROUTE_KIND_UNSPECIFIED = 0;
+  ROUTE_KIND_HTTP_ROUTE = 1;
+  ROUTE_KIND_GRPC_ROUTE = 2;
+  ROUTE_KIND_TLS_ROUTE = 3;
+  ROUTE_KIND_TCP_ROUTE = 4;
+  ROUTE_KIND_UDP_ROUTE = 5;
+}
+
+// HttpMatch is true when every condition set in it is true.
+message HttpMatch {
+  // Absent matches every path.
+  PathMatch path = 1;
+  repeated HeaderMatch headers = 2;
+  repeated QueryParamMatch query_params = 3;
+  // Empty matches every method.
+  string method = 4;
+}
+
+message PathMatch {
+  PathMatchType type = 1;
+  string value = 2;
+}
+
+enum PathMatchType {
+  PATH_MATCH_TYPE_UNSPECIFIED = 0;
+  PATH_MATCH_TYPE_EXACT = 1;
+  // Element-wise: "/foo" matches "/foo" and "/foo/bar", not "/foobar".
+  PATH_MATCH_TYPE_PREFIX = 2;
+  // Must match the whole path.
+  PATH_MATCH_TYPE_REGEX = 3;
+}
+
+message HeaderMatch {
+  StringMatchType type = 1;
+  // Compared case-insensitively.
+  string name = 2;
+  string value = 3;
+}
+
+message QueryParamMatch {
+  StringMatchType type = 1;
+  // Compared case-sensitively.
+  string name = 2;
+  string value = 3;
+}
+
+enum StringMatchType {
+  STRING_MATCH_TYPE_UNSPECIFIED = 0;
+  STRING_MATCH_TYPE_EXACT = 1;
+  // Must match the whole value.
+  STRING_MATCH_TYPE_REGEX = 2;
+}
+
+// HttpFilter is one Gateway API filter. Filters run in the order given.
+message HttpFilter {
+  oneof kind {
+    HeaderModifier request_header_modifier = 1;
+    HeaderModifier response_header_modifier = 2;
+    RequestRedirect request_redirect = 3;
+    UrlRewrite url_rewrite = 4;
+    RequestMirror request_mirror = 5;
+    CorsPolicy cors = 6;
+    ExternalAuth external_auth = 7;
+  }
+}
+
+message HeaderModifier {
+  repeated Header set = 1;
+  repeated Header add = 2;
+  repeated string remove = 3;
+}
+
+message Header {
+  string name = 1;
+  string value = 2;
+}
+
+message RequestRedirect {
+  // Empty keeps the request's value.
+  string scheme = 1;
+  string hostname = 2;
+  PathRewrite path = 3;
+  // 0 derives the port from the scheme, as Gateway API specifies.
+  uint32 port = 4;
+  // 301, 302, 303, 307 or 308. 0 means 302.
+  uint32 status_code = 5;
+}
+
+message UrlRewrite {
+  // Empty keeps the request's host.
+  string hostname = 1;
+  PathRewrite path = 2;
+}
+
+message PathRewrite {
+  oneof kind {
+    string replace_full_path = 1;
+    // Replaces the part matched by the rule's prefix path match.
+    string replace_prefix_match = 2;
+  }
+}
+
+message RequestMirror {
+  // Name of a Backend resource.
+  string backend_name = 1;
+  // Share of requests mirrored: numerator / denominator. Both 0 means all.
+  uint32 numerator = 2;
+  uint32 denominator = 3;
+}
+
+message CorsPolicy {
+  // Exact origins, "*", or origins with a wildcard host ("https://*.example.com").
+  repeated string allow_origins = 1;
+  bool allow_credentials = 2;
+  // Methods, or "*".
+  repeated string allow_methods = 3;
+  // Header names, or "*".
+  repeated string allow_headers = 4;
+  repeated string expose_headers = 5;
+  // 0 means the Gateway API default of 5 seconds.
+  uint32 max_age_seconds = 6;
+}
+
+message ExternalAuth {
+  ExternalAuthProtocol protocol = 1;
+  // Name of a Backend resource: the auth service.
+  string backend_name = 2;
+  // HTTP protocol only: path prefix of the check request.
+  string path = 3;
+  // Request headers sent to the auth service. Empty sends all.
+  repeated string allowed_request_headers = 4;
+  // HTTP protocol only: auth response headers copied to the backend request.
+  repeated string allowed_response_headers = 5;
+  // Bytes of request body sent to the auth service. 0 sends none.
+  uint32 forward_body_max_bytes = 6;
+}
+
+enum ExternalAuthProtocol {
+  EXTERNAL_AUTH_PROTOCOL_UNSPECIFIED = 0;
+  // Envoy ext_authz gRPC API.
+  EXTERNAL_AUTH_PROTOCOL_GRPC = 1;
+  EXTERNAL_AUTH_PROTOCOL_HTTP = 2;
+}
+
+message WeightedBackend {
+  // Name of a Backend resource. Empty means the backendRef did not resolve:
+  // its share of traffic answers 500.
+  string backend_name = 1;
+  uint32 weight = 2;
+  // backendRef filters, run after the rule's filters for this backend only.
+  repeated HttpFilter filters = 3;
+}
+
+// A zero duration disables that timeout.
+message Timeouts {
+  // Whole request. Absent uses the proxy default.
+  google.protobuf.Duration request = 1;
+  // Each attempt to a backend. Absent uses the proxy default.
+  google.protobuf.Duration backend_request = 2;
+}
+
+// Retry is set only when the route asks for retries. Connection errors are
+// retried as well as the listed status codes.
+message Retry {
+  // Retries after the first attempt, as in Gateway API. 0 disables retries.
+  uint32 retries = 1;
+  // HTTP status codes that trigger a retry, sorted.
+  repeated uint32 codes = 2;
+  google.protobuf.Duration backoff = 3;
+}
+
+message SessionPersistence {
+  SessionPersistenceType type = 1;
+  // Cookie or header name. Empty lets the proxy choose one.
+  string name = 2;
+  // Cookie only. Empty means "/".
+  string cookie_path = 3;
+  // Cookie only: false makes a session cookie with no expiry.
+  bool permanent_cookie = 4;
+  // Absent means sessions never expire.
+  google.protobuf.Duration absolute_timeout = 5;
+}
+
+enum SessionPersistenceType {
+  SESSION_PERSISTENCE_TYPE_UNSPECIFIED = 0;
+  SESSION_PERSISTENCE_TYPE_COOKIE = 1;
+  SESSION_PERSISTENCE_TYPE_HEADER = 2;
+}
+
+// ---------------------------------------------------------------------------
+// TLS, TCP and UDP routes
+
+// TlsRouteTable routes one SNI hostname on a TLS listener.
+message TlsRouteTable {
+  // "<port>/<hostname>".
+  string name = 1;
+  uint32 port = 2;
+  // Exact, wildcard, or "*", chosen like HttpRouteTable hostnames.
+  string hostname = 3;
+  TlsMode mode = 4;
+  RouteRef source = 5;
+  // Empty means the route has no valid backend: connections are closed.
+  repeated WeightedBackend backends = 6;
+}
+
+enum TlsMode {
+  TLS_MODE_UNSPECIFIED = 0;
+  // Bytes are forwarded untouched; the backend terminates TLS.
+  TLS_MODE_PASSTHROUGH = 1;
+  // The proxy terminates TLS with the Listener's certs and forwards plain TCP.
+  TLS_MODE_TERMINATE = 2;
+}
+
+// L4RouteTable routes every connection or datagram on one TCP or UDP port.
+message L4RouteTable {
+  // The port as a decimal string.
+  string name = 1;
+  uint32 port = 2;
+  // PROTOCOL_TCP or PROTOCOL_UDP.
+  Protocol protocol = 3;
+  RouteRef source = 4;
+  repeated WeightedBackend backends = 5;
+}
+
+// ---------------------------------------------------------------------------
+// Backends
+
+// Backend is one Service port that rules send traffic to.
+message Backend {
+  // "<namespace>/<service>:<port>".
+  string name = 1;
+  AppProtocol app_protocol = 2;
+  LoadBalancing load_balancing = 3;
+  // From BackendTLSPolicy. Absent means plaintext.
+  BackendTls tls = 4;
+}
+
+// From the Service port's appProtocol.
+enum AppProtocol {
+  APP_PROTOCOL_UNSPECIFIED = 0;
+  APP_PROTOCOL_HTTP1 = 1;
+  // "kubernetes.io/h2c": HTTP/2 without TLS, e.g. gRPC in the cluster.
+  APP_PROTOCOL_H2C = 2;
+  // HTTP/2 over TLS.
+  APP_PROTOCOL_H2 = 3;
+  // "kubernetes.io/ws" or "kubernetes.io/wss": HTTP/1.1 with WebSocket upgrade.
+  APP_PROTOCOL_WEBSOCKET = 4;
+}
+
+enum LoadBalancing {
+  LOAD_BALANCING_UNSPECIFIED = 0;
+  LOAD_BALANCING_ROUND_ROBIN = 1;
+  // Power of two choices on in-flight requests.
+  LOAD_BALANCING_LEAST_REQUEST = 2;
+  // Session affinity with ketama.
+  LOAD_BALANCING_CONSISTENT_HASH = 3;
+}
+
+// BackendTls comes from BackendTLSPolicy, plus the Gateway's backend client
+// certificate (spec.tls.backend).
+message BackendTls {
+  // SNI sent, and the name the certificate must match when
+  // subject_alt_names is empty.
+  string sni = 1;
+  // PEM bundle that verifies the backend certificate. With neither a bundle
+  // nor system_roots the policy has an invalid CA reference: requests to
+  // the backend answer 500 and nothing is sent to it.
+  bytes ca_bundle_pem = 2;
+  // Cert resource used as the client certificate for mTLS. Empty means none.
+  string client_cert_name = 3;
+  // Also trust the system roots (WellKnownCACertificates: System).
+  bool system_roots = 4;
+  // When set, the certificate must carry one of these instead of `sni`.
+  repeated SubjectAltName subject_alt_names = 5;
+}
+
+message SubjectAltName {
+  oneof kind {
+    string hostname = 1;
+    string uri = 2;
+  }
+}
+
+// EndpointSet is every endpoint of one Backend, under the Backend's name.
+// Endpoints change far more often than routes, so they travel separately.
+message EndpointSet {
+  string name = 1;
+  // Sorted by address, then port.
+  repeated Endpoint endpoints = 2;
+}
+
+// Endpoint mirrors one EndpointSlice endpoint. New requests go to ready
+// endpoints; serving but terminating endpoints are used only when no
+// endpoint is ready.
+message Endpoint {
+  // IP address.
+  string address = 1;
+  uint32 port = 2;
+  bool ready = 3;
+  bool terminating = 4;
+  string zone = 5;
+  bool serving = 6;
+}
+
+// ---------------------------------------------------------------------------
+// Certificates
+
+// Cert is a certificate chain and key from a Kubernetes Secret. Only the
+// controller reads Secrets; proxies receive Certs over the authenticated stream.
+message Cert {
+  // "<namespace>/<secret>".
+  string name = 1;
+  bytes cert_chain_pem = 2;
+  bytes private_key_pem = 3;
+  // DNS names from the certificate, sorted, for SNI selection.
+  repeated string dns_names = 4;
+}

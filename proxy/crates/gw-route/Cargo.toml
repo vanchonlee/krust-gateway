@@ -1,0 +1,16 @@
+[package]
+name = "gw-route"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# What to do with a request once it matched a rule. No Pingora and no I/O,
+# like gw-match, so it is tested alone; gw-proxy applies the result.
+[dependencies]
+gw-match.workspace = true
+gw-model.workspace = true
+http.workspace = true
+prost-types.workspace = true

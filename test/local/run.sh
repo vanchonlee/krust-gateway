@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# Runs the controller (static mode), the proxy and an echo backend locally,
+# then checks a few requests end to end. Needs `make build` first.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+
+pids=()
+tmp=$(mktemp -d)
+cleanup() { kill -9 "${pids[@]}" 2>/dev/null || true; rm -rf "$tmp"; }
+trap cleanup EXIT
+
+# A self-signed certificate for the HTTPS listener.
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 \
+  -subj /CN=api.example.com -addext subjectAltName=DNS:api.example.com \
+  -keyout "$tmp/key.pem" -out "$tmp/cert.pem" 2>/dev/null
+{
+  printf 'apiVersion: v1\nkind: Secret\nmetadata: {namespace: web, name: api-cert}\ntype: kubernetes.io/tls\nstringData:\n'
+  printf '  tls.crt: |\n'; sed 's/^/    /' "$tmp/cert.pem"
+  printf '  tls.key: |\n'; sed 's/^/    /' "$tmp/key.pem"
+  # The same certificate is the backend's (openssl s_server) and its CA.
+  printf -- '---\napiVersion: v1\nkind: ConfigMap\nmetadata: {namespace: web, name: backend-ca}\ndata:\n'
+  printf '  ca.crt: |\n'; sed 's/^/    /' "$tmp/cert.pem"
+} > "$tmp/secret.yaml"
+
+python3 test/local/echo.py 9001 & pids+=($!)
+openssl s_server -quiet -www -accept 9443 -cert "$tmp/cert.pem" -key "$tmp/key.pem" >/dev/null 2>&1 & pids+=($!)
+bin/gw-controller -xds-listen 127.0.0.1:18000 -static "test/local/edge.yaml,$tmp/secret.yaml" 2>/tmp/gw-controller.log & pids+=($!)
+GW_NODE_ID=web/edge GW_XDS_ADDRESS=http://127.0.0.1:18000 GW_LISTEN_PORTS=8080,8443/https,8444/tls RUST_LOG=info \
+  proxy/target/debug/gw-proxy 2>/tmp/gw-proxy.log & pids+=($!)
+
+for _ in $(seq 50); do
+  curl -s -o /dev/null -H 'host: api.example.com' localhost:8080/v1 2>/dev/null && break
+  sleep 0.2
+done
+sleep 1
+
+fail=0
+check() { # description, expected, actual
+  if [[ "$3" == *"$2"* ]]; then echo "ok    $1"; else echo "FAIL  $1: want '$2', got:"; echo "$3" | sed 's/^/      /'; fail=1; fi
+}
+check "rewrite prefix /v1 -> /internal" "GET /internal/users?id=7" \
+  "$(curl -s -H 'host: api.example.com' 'localhost:8080/v1/users?id=7')"
+check "request header set" "x-gateway: pingora" \
+  "$(curl -s -H 'host: api.example.com' localhost:8080/v1)"
+check "request header removed" "absent" \
+  "$(curl -s -H 'host: api.example.com' -H 'x-secret: 1' localhost:8080/v1 | grep -qi x-secret && echo present || echo absent)"
+check "response header added" "x-served-by: edge" \
+  "$(curl -s -D - -o /dev/null -H 'host: api.example.com' localhost:8080/v1)"
+check "redirect 301 to https" "301 https://api.example.com/old/a?b=1" \
+  "$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' -H 'host: api.example.com' 'localhost:8080/old/a?b=1')"
+check "wildcard falls through to unresolved backend: 500" "500" \
+  "$(curl -s -o /dev/null -w '%{http_code}' -H 'host: other.example.com' localhost:8080/)"
+check "exact host falls through to wildcard rules" "500" \
+  "$(curl -s -o /dev/null -w '%{http_code}' -H 'host: api.example.com' localhost:8080/nothing-here)"
+check "unknown host: 404" "404" \
+  "$(curl -s -o /dev/null -w '%{http_code}' -H 'host: example.net' localhost:8080/)"
+code() { curl -s -o /dev/null -w '%{http_code}' -H 'host: api.example.com' "localhost:8080$1"; }
+check "request timeout not reached: 200" "200" "$(code '/slow?delay=0')"
+check "request timeout: 504" "504" "$(code '/slow?delay=1000')"
+check "retry: 500 twice, then 200" "200" "$(code "/flaky?fail=2&key=a$RANDOM")"
+check "retry: attempts used up, backend 500 passed on" "500" "$(code "/flaky?fail=3&key=b$RANDOM")"
+check "retry: unlisted 503 not retried" "503" "$(code "/flaky?fail=1&status=503&key=c$RANDOM")"
+check "h2c (HTTP/2 prior knowledge) on the plain port" "2 200" \
+  "$(curl -s -o /dev/null -w '%{http_version} %{http_code}' --http2-prior-knowledge -H 'host: api.example.com' localhost:8080/v1)"
+check "https: certificate for the SNI, then routing" "GET /internal/users" \
+  "$(curl -s --cacert "$tmp/cert.pem" --resolve api.example.com:8443:127.0.0.1 https://api.example.com:8443/v1/users)"
+check "tls passthrough: the backend's own TLS answers" "s_server" \
+  "$(curl -s --cacert "$tmp/cert.pem" --resolve api.example.com:8444:127.0.0.1 https://api.example.com:8444/)"
+check "tls passthrough: SNI without a route is closed" "000" \
+  "$(curl -s -o /dev/null -w '%{http_code}' -k --resolve other.example.com:8444:127.0.0.1 https://other.example.com:8444/)"
+check "backend tls: verified against the policy CA, SNI = hostname" "s_server" \
+  "$(curl -s -H 'host: api.example.com' localhost:8080/btls/ok)"
+check "backend tls: certificate not for the hostname: 502" "502" "$(code /btls/wrong-name)"
+check "backend tls: subjectAltNames match instead of the hostname" "200" "$(code /btls/san)"
+check "backend tls: subjectAltNames not on the certificate: 502, even though the hostname is" "502" "$(code /btls/san-mismatch)"
+check "backend tls: unresolved CA ConfigMap: 500, nothing sent" "500" "$(code /btls/bad-ca)"
+exit $fail

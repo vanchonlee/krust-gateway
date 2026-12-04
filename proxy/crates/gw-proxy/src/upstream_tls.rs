@@ -1,0 +1,223 @@
+//! TLS to backends, from BackendTLSPolicy (`Backend.tls`).
+//!
+//! - SNI is the policy hostname.
+//! - The certificate chain is verified against the policy's CA bundle, or
+//!   the system roots.
+//! - Without subjectAltNames, the certificate must match the hostname
+//!   (BoringSSL checks it). With them, it must match one of them instead,
+//!   hostname or URI; BoringSSL only checks the chain, and the SAN check runs
+//!   when the handshake completes (see [`san_verdict`]).
+//! - A policy whose CA does not resolve makes requests answer 500; nothing
+//!   is sent to the backend.
+
+use std::any::Any;
+use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
+
+use gw_model::v1alpha1::subject_alt_name::Kind as SanKind;
+use gw_model::v1alpha1::{Backend, BackendTls};
+use log::warn;
+use pingora::protocols::tls::HandshakeCompleteHook;
+use pingora::protocols::tls::TlsRef;
+use pingora::tls::x509::X509;
+
+/// How to reach one backend.
+pub enum UpstreamTls {
+    /// TLS with these settings.
+    Tls(Arc<TlsSettings>),
+    /// The policy cannot be applied: answer 500.
+    Unusable,
+}
+
+pub struct TlsSettings {
+    pub sni: String,
+    /// None means the system roots.
+    pub ca: Option<Arc<Box<[X509]>>>,
+    /// Set when the policy lists subjectAltNames.
+    pub san_hook: Option<HandshakeCompleteHook>,
+    /// Keeps the connection pools of different policies apart: Pingora's
+    /// pool key covers the SNI but not the CA or the SANs.
+    pub group_key: u64,
+}
+
+/// The TLS settings of every backend that has a BackendTLSPolicy.
+#[derive(Default)]
+pub struct UpstreamTlsStore {
+    by_backend: HashMap<String, UpstreamTls>,
+}
+
+impl UpstreamTlsStore {
+    pub fn new(backends: &[Backend]) -> Self {
+        let mut by_backend = HashMap::new();
+        for b in backends {
+            if let Some(tls) = &b.tls {
+                by_backend.insert(b.name.clone(), settings(&b.name, tls));
+            }
+        }
+        Self { by_backend }
+    }
+
+    /// None: plaintext.
+    pub fn get(&self, backend: &str) -> Option<&UpstreamTls> {
+        self.by_backend.get(backend)
+    }
+}
+
+fn settings(backend: &str, tls: &BackendTls) -> UpstreamTls {
+    let ca = if !tls.ca_bundle_pem.is_empty() {
+        match X509::stack_from_pem(&tls.ca_bundle_pem) {
+            Ok(certs) if !certs.is_empty() => Some(Arc::new(certs.into_boxed_slice())),
+            Ok(_) => {
+                warn!("backend {backend}: CA bundle has no certificate");
+                return UpstreamTls::Unusable;
+            }
+            Err(e) => {
+                warn!("backend {backend}: CA bundle: {e}");
+                return UpstreamTls::Unusable;
+            }
+        }
+    } else if tls.system_roots {
+        None
+    } else {
+        return UpstreamTls::Unusable;
+    };
+    if tls.sni.is_empty() {
+        warn!("backend {backend}: BackendTLSPolicy without a hostname");
+        return UpstreamTls::Unusable;
+    }
+    let sans: Vec<San> = tls
+        .subject_alt_names
+        .iter()
+        .filter_map(|s| match &s.kind {
+            Some(SanKind::Hostname(h)) => Some(San::Dns(h.to_ascii_lowercase())),
+            Some(SanKind::Uri(u)) => Some(San::Uri(u.clone())),
+            None => None,
+        })
+        .collect();
+    let san_hook: Option<HandshakeCompleteHook> = if sans.is_empty() {
+        None
+    } else {
+        let sans = Arc::new(sans);
+        Some(Arc::new(move |ssl: &TlsRef| -> Option<Arc<dyn Any + Send + Sync>> {
+            Some(Arc::new(SanVerdict(peer_matches(ssl, &sans))))
+        }))
+    };
+    let mut h = DefaultHasher::new();
+    (backend, &tls.sni, &tls.ca_bundle_pem, tls.system_roots).hash(&mut h);
+    for s in &tls.subject_alt_names {
+        format!("{:?}", s.kind).hash(&mut h);
+    }
+    UpstreamTls::Tls(Arc::new(TlsSettings { sni: tls.sni.clone(), ca, san_hook, group_key: h.finish() }))
+}
+
+/// One name the backend certificate may carry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum San {
+    Dns(String),
+    Uri(String),
+}
+
+/// Whether the backend certificate matched the policy's subjectAltNames;
+/// stored in the connection's TLS digest by the handshake hook.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SanVerdict(pub bool);
+
+fn peer_matches(ssl: &TlsRef, wanted: &[San]) -> bool {
+    let Some(cert) = ssl.peer_certificate() else { return false };
+    let Some(names) = cert.subject_alt_names() else { return false };
+    let mut dns = Vec::new();
+    let mut uris = Vec::new();
+    for n in &names {
+        if let Some(d) = n.dnsname() {
+            dns.push(d.to_ascii_lowercase());
+        }
+        if let Some(u) = n.uri() {
+            uris.push(u.to_string());
+        }
+    }
+    san_matches(wanted, &dns, &uris)
+}
+
+/// True when a certificate with these DNS and URI SANs carries one of the
+/// wanted names. A certificate wildcard covers exactly one label.
+pub fn san_matches(wanted: &[San], dns: &[String], uris: &[String]) -> bool {
+    wanted.iter().any(|w| match w {
+        San::Dns(name) => dns.iter().any(|d| dns_matches(d, name)),
+        San::Uri(uri) => uris.iter().any(|u| u == uri),
+    })
+}
+
+fn dns_matches(cert_name: &str, host: &str) -> bool {
+    if cert_name == host {
+        return true;
+    }
+    let Some(suffix) = cert_name.strip_prefix("*.") else { return false };
+    matches!(host.split_once('.'), Some((label, rest)) if !label.is_empty() && rest == suffix)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gw_model::v1alpha1::SubjectAltName;
+
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn sans_match_hostnames_wildcards_and_uris() {
+        let dns = s(&["abc.example.com", "*.wild.example.com"]);
+        let uris = s(&["spiffe://abc.example.com/test-identity"]);
+        let ok = |w: &[San]| san_matches(w, &dns, &uris);
+        assert!(ok(&[San::Dns("abc.example.com".into())]));
+        assert!(!ok(&[San::Dns("dce.example.com".into())]));
+        assert!(ok(&[San::Dns("x.wild.example.com".into())]));
+        assert!(!ok(&[San::Dns("y.x.wild.example.com".into())]), "a wildcard covers one label");
+        assert!(ok(&[San::Uri("spiffe://abc.example.com/test-identity".into())]));
+        assert!(!ok(&[San::Uri("spiffe://def.example.com/test-identity".into())]));
+        assert!(ok(&[San::Uri("spiffe://def.example.com/x".into()), San::Dns("abc.example.com".into())]), "any one is enough");
+    }
+
+    const CA: &[u8] = include_bytes!("../testdata/cert.pem");
+
+    fn backend(tls: BackendTls) -> Backend {
+        Backend { name: "ns/svc:443".into(), tls: Some(tls), ..Default::default() }
+    }
+
+    #[test]
+    fn settings_from_policies() {
+        let store = UpstreamTlsStore::new(&[
+            backend(BackendTls { sni: "a.example".into(), ca_bundle_pem: CA.to_vec(), ..Default::default() }),
+            Backend { name: "ns/plain:80".into(), ..Default::default() },
+        ]);
+        let Some(UpstreamTls::Tls(t)) = store.get("ns/svc:443") else { panic!("not TLS") };
+        assert_eq!(t.sni, "a.example");
+        assert_eq!(t.ca.as_ref().map(|c| c.len()), Some(1));
+        assert!(t.san_hook.is_none());
+        assert!(store.get("ns/plain:80").is_none());
+
+        let with_sans = BackendTls {
+            sni: "a.example".into(),
+            system_roots: true,
+            subject_alt_names: vec![SubjectAltName { kind: Some(SanKind::Uri("spiffe://x".into())) }],
+            ..Default::default()
+        };
+        let store = UpstreamTlsStore::new(&[backend(with_sans)]);
+        let Some(UpstreamTls::Tls(t)) = store.get("ns/svc:443") else { panic!("not TLS") };
+        assert!(t.ca.is_none() && t.san_hook.is_some());
+    }
+
+    #[test]
+    fn unresolved_or_broken_ca_is_unusable() {
+        for tls in [
+            BackendTls { sni: "a".into(), ..Default::default() },
+            BackendTls { sni: "a".into(), ca_bundle_pem: b"junk".to_vec(), ..Default::default() },
+            BackendTls { sni: "".into(), system_roots: true, ..Default::default() },
+        ] {
+            let store = UpstreamTlsStore::new(&[backend(tls)]);
+            assert!(matches!(store.get("ns/svc:443"), Some(UpstreamTls::Unusable)));
+        }
+    }
+}

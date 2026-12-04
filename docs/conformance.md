@@ -1,0 +1,105 @@
+# Gateway API conformance
+
+Target: Gateway API **v1.7.0**, Gateway conformance profiles (`GATEWAY-HTTP`,
+`GATEWAY-GRPC`, `GATEWAY-TLS`), standard and experimental channels. Mesh
+features are out of scope: this is a north-south gateway.
+
+Each feature lands in up to three places:
+
+- **Controller**: resolved in Go and never sent to the proxy (ReferenceGrant,
+  ListenerSet merging, hostname intersection, addresses, status).
+- **Contract**: a field in `api/gw/v1alpha1/resources.proto`.
+- **Proxy**: request-time behaviour in Rust.
+
+A feature counts as done only when its upstream conformance tests pass.
+
+Legend: ✅ written and tested · partial · ⬜ not started · — not needed
+
+## Conformance run
+
+`test/conformance/run.sh` runs the official v1.7.0 suite on a local kind
+cluster, profiles `GATEWAY-HTTP`, `GATEWAY-GRPC` and `GATEWAY-TLS`, with the
+extended features listed in the script. Latest run (2026-12-04, xDS over TLS
+with proxy token checks): **95 tests pass, 0 fail, 75 skipped**. The skipped tests cover features not claimed
+yet: TLSRoute terminate and mixed modes (with BackendTLSPolicyTLSRouteTerminate),
+TCP/UDP routes, ListenerSet, frontend mTLS, mirror, CORS, WebSocket, H2C backends, static
+addresses and Mesh.
+
+Passing: every core test of the three profiles, including HTTPS listeners
+(TLS terminated by the proxy, certificate chosen by SNI), TLS passthrough by
+SNI, invalid certificateRefs, listener isolation, hostname intersection,
+ReferenceGrant and status (observed generation, attachedRoutes, foreign
+conditions kept); and the claimed extended features, among them request
+and backend timeouts, retries on codes and connection errors, GRPCRoute
+named rules and header modifiers, and BackendTLSPolicy (CA references,
+conflicts, SAN validation, gRPC over backend TLS, status).
+
+## Gateway
+
+| Feature | Controller | Contract | Proxy | Notes |
+| --- | --- | --- | --- | --- |
+| Gateway | ✅ | ✅ `Listener`, `Cert` | ✅ | Listener merge, conflicts, allowedRoutes, attachedRoutes (also on listeners with unresolved refs), certificateRefs checked (Secret exists, PEM parses, key matches), status. HTTPS terminated by the proxy, certificate chosen by SNI. Proxy Deployment and Service per Gateway. |
+| GatewayPort8080 | ✅ | ✅ `Listener.port` | ✅ | One Pingora service per served port. |
+| GatewayHTTPListenerIsolation | ✅ | ✅ table rule | — | Each table takes rules only from the most specific listener covering it; a listener with no routes still gets an empty table. |
+| GatewayRouteHostnameIntersectionPrecedence | ✅ | ✅ `HttpRouteTable.hostname` | ✅ lookup | Tables carry the intersected hostname; precedence ranks the hostname as written on the route. |
+| GatewayStaticAddresses | ⬜ | — | — | Service provisioning. |
+| GatewayAddressEmpty | ⬜ | — | — | |
+| GatewayAddressRoutability, …Cluster | ⬜ | — | — | |
+| GatewayInfrastructure | ⬜ | — | — | Labels and annotations on generated objects. |
+| ListenerSet | ⬜ | — | — | Merged into `Listener`s by the controller. |
+| GatewayListenerFilters | ⬜ | ✅ `HttpRouteTable.listener_filters` | ⬜ | |
+| GatewayFrontendClientCertificateValidation | ⬜ | ✅ `Listener.client_validation` | ⬜ | BoringSSL verify callback per port. |
+| …InsecureFallback | ⬜ | ✅ `ClientValidationMode` | ⬜ | |
+| ClusterTrustBundle | ⬜ | — | — | Controller reads it into `ca_bundle_pem`. |
+| ReferenceGrant | ✅ | — | — | Listener certificateRefs and HTTPRoute backendRefs, mirror and ExternalAuth refs. |
+
+## HTTPRoute
+
+| Feature | Controller | Contract | Proxy | Notes |
+| --- | --- | --- | --- | --- |
+| HTTPRoute (core matching, weights, header filter, redirect) | ✅ | ✅ | ✅ | Proxy: matching, weighted backends, round-robin endpoints (ready, else serving+terminating), 404/500/503, header filters, redirect. HTTP and HTTPS listeners. |
+| HTTPRouteDestinationPortMatching | ✅ | ✅ `HttpRouteTable.port` | ✅ lookup | |
+| HTTPRouteParentRefPort | ✅ | — | — | Attachment only. |
+| HTTPRouteQueryParamMatching | ✅ | ✅ | ✅ | |
+| HTTPRouteMethodMatching | ✅ | ✅ | ✅ | |
+| HTTPRouteResponseHeaderModification | ✅ | ✅ | ✅ | |
+| HTTPRouteBackendRequestHeaderModification | ✅ | ✅ `WeightedBackend.filters` | ✅ | |
+| HTTPRouteBackendURLRewrite | ✅ | ✅ `WeightedBackend.filters` | ✅ | |
+| HTTPRouteHostRewrite, HTTPRoutePathRewrite | ✅ | ✅ `UrlRewrite` | ✅ | |
+| HTTPRoutePortRedirect, SchemeRedirect, PathRedirect | ✅ | ✅ `RequestRedirect` | ✅ | |
+| HTTPRoute303/307/308RedirectStatusCode | ✅ | ✅ `status_code` | ✅ | |
+| HTTPRouteRequestMirror, MultipleMirrors, PercentageMirror | ✅ | ✅ `RequestMirror` | ⬜ | Mirror needs a body tee; Pingora has no built-in mirror. |
+| HTTPRouteRequestTimeout, BackendTimeout | ✅ | ✅ `Timeouts` | ✅ | Request timeout covers every attempt; backendRequest bounds each one. A timeout answers 504. |
+| HTTPRouteRetryCodes, RetryConnectionError | ✅ | ✅ `Retry` | ✅ | Retries on the listed codes and on connection errors; a timed-out attempt only when 504 is listed. Pingora retry buffer is 64 KB; larger bodies cannot be retried. |
+| HTTPRouteBackendProtocolH2C | ✅ | ✅ `APP_PROTOCOL_H2C` | partial | Peer set to HTTP/2 prior knowledge; not tested against an h2c backend yet. | |
+| HTTPRouteBackendProtocolWebSocket | ✅ | ✅ `APP_PROTOCOL_WEBSOCKET` | ⬜ | |
+| HTTPRouteNamedRouteRule | ✅ | ✅ `RouteRef.rule_name` | — | Status and metrics only. |
+| HTTPRouteCORS | ✅ | ✅ `CorsPolicy` | ⬜ | Skipped by the proxy until written. |
+| ExternalAuth filter (no conformance test in v1.7.0) | ✅ | ✅ `ExternalAuth` | ⬜ | gRPC uses Envoy's ext_authz API. Until written, rules with it answer 500 (fail closed). |
+| Session persistence (no conformance test in v1.7.0) | ✅ | ✅ `SessionPersistence` | ⬜ | |
+
+## GRPCRoute
+
+| Feature | Controller | Contract | Proxy | Notes |
+| --- | --- | --- | --- | --- |
+| GRPCRoute | ✅ | ✅ shares `HttpRouteTable` | ✅ | Method match compiles to a path match on `/<service>/<method>`. HTTP rules come before gRPC rules on the same hostname. Backends are spoken to with HTTP/2 prior knowledge; plain listener ports accept h2c. |
+| GRPCRouteNamedRouteRule | ✅ | ✅ `RouteRef.rule_name` | — | |
+| GRPCRouteRequestHeaderModifier | ✅ | ✅ | ✅ | Same filter as HTTPRoute. |
+
+## TLS, TCP and UDP
+
+| Feature | Controller | Contract | Proxy | Notes |
+| --- | --- | --- | --- | --- |
+| TLSRoute (passthrough) | ✅ | ✅ `TlsRouteTable` | ✅ | One table per port and SNI hostname, chosen like HTTP tables; the most specific route hostname wins, then the oldest route. The proxy reads the ClientHello SNI, then splices bytes to a backend endpoint; no table or no resolved backend closes the connection. TLS listeners in mode Terminate are refused (Accepted False, UnsupportedValue). |
+| TLSRouteModeTerminate | ⬜ | ✅ `TLS_MODE_TERMINATE` | ⬜ | |
+| TLSRouteModeMixed | ⬜ | ✅ mode per table | ⬜ | One port, per-SNI choice between the two above. |
+| TCPRoute | ⬜ | ✅ `L4RouteTable` | ⬜ | Pingora `ServerApp`. |
+| UDPRoute | ⬜ | ✅ `L4RouteTable` | ⬜ | Pingora has no UDP. Plain tokio in the same binary. |
+
+## BackendTLSPolicy
+
+| Feature | Controller | Contract | Proxy | Notes |
+| --- | --- | --- | --- | --- |
+| BackendTLSPolicy | ✅ | ✅ `BackendTls` | ✅ | Service or Service port targets; the oldest policy wins a target, the others are Conflicted; a port policy beats a whole-Service one. CA from ConfigMaps (`ca.crt`) or `wellKnownCACertificates: System`; SNI and certificate name = `hostname`. Any invalid CA reference: ResolvedRefs False, and requests to that backend answer 500 without reaching it. Policy status per Gateway ancestor, other controllers' ancestors kept. |
+| BackendTLSPolicySANValidation | ✅ | ✅ `subject_alt_names` | ✅ | Hostname and URI SANs; when set they replace the hostname check, a certificate wildcard covers one label. Checked when the handshake completes; a mismatch answers 502. |
+| Gateway `spec.tls.backend` client certificate | ⬜ | ✅ | ⬜ | Feature GatewayBackendClientCertificate, not claimed. |

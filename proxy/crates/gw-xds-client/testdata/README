@@ -1,0 +1,10 @@
+Certificates for gw-xds-client tests only. Valid for 100 years.
+
+- ca.pem: test CA (its key was discarded).
+- server.pem, server.key: server certificate for localhost and 127.0.0.1,
+  signed by ca.pem.
+- other-ca.pem: an unrelated CA, which must not be trusted for server.pem.
+
+Made with openssl: a P-256 self-signed CA (basicConstraints CA:TRUE), then a
+P-256 server key and CSR signed by it with subjectAltName
+DNS:localhost,IP:127.0.0.1 and extendedKeyUsage serverAuth.

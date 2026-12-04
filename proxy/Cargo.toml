@@ -1,0 +1,35 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.88"
+publish = false
+license = "Apache-2.0"
+repository = "https://github.com/vanchonlee/pingora-gateway"
+
+[workspace.dependencies]
+gw-model = { path = "crates/gw-model" }
+gw-match = { path = "crates/gw-match" }
+gw-route = { path = "crates/gw-route" }
+gw-xds-client = { path = "crates/gw-xds-client" }
+
+arc-swap = "1"
+async-trait = "0.1"
+bytes = "1"
+env_logger = "0.11"
+envoy-types = "0.7.7"
+fastrand = "2"
+form_urlencoded = "1"
+http = "1"
+log = "0.4"
+pingora = { version = "0.9.1", features = ["proxy", "boringssl"] }
+prost = "0.14"
+prost-build = "0.14"
+prost-types = "0.14"
+protox = "0.10"
+regex = "1"
+tokio = { version = "1", features = ["sync", "time", "macros", "rt-multi-thread"] }
+tokio-stream = "0.1"
+tonic = { version = "0.14", features = ["tls-ring"] }

@@ -1,0 +1,15 @@
+[package]
+name = "gw-match"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# No Pingora and no I/O here, so matching can be tested and fuzzed alone.
+[dependencies]
+form_urlencoded.workspace = true
+gw-model.workspace = true
+http.workspace = true
+regex.workspace = true

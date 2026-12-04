@@ -1,0 +1,37 @@
+# Runs the conformance suite inside the cluster. FEATURES is replaced by
+# run.sh. The suite creates and deletes namespaces and Gateway API objects,
+# so it needs cluster-admin; this exists only in the local kind cluster.
+apiVersion: v1
+kind: Namespace
+metadata: {name: gw-conformance}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {namespace: gw-conformance, name: runner}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: gw-conformance-runner}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: cluster-admin}
+subjects: [{kind: ServiceAccount, namespace: gw-conformance, name: runner}]
+---
+apiVersion: batch/v1
+kind: Job
+metadata: {namespace: gw-conformance, name: conformance}
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      serviceAccountName: runner
+      restartPolicy: Never
+      containers:
+      - name: suite
+        image: gw-conformance:dev
+        imagePullPolicy: Never
+        args:
+        - -test.v
+        - -test.timeout=120m
+        - -gateway-class=pingora
+        - -conformance-profiles=GATEWAY-HTTP,GATEWAY-GRPC,GATEWAY-TLS
+        - -supported-features=FEATURES
+        - -cleanup-base-resources=false
