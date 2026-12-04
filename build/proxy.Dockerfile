@@ -13,6 +13,8 @@ RUN mkdir -p proxy/.cargo && printf '%s\n' \
       '[source.vendored-sources]' 'directory = "vendor"' > proxy/.cargo/config.toml
 # One build cache per platform: amd64 and arm64 builds must not share one.
 ARG TARGETPLATFORM
+# Set to limit parallel compile jobs on small machines; unset uses every core.
+ARG CARGO_BUILD_JOBS
 RUN --mount=type=cache,target=/src/proxy/target,id=gw-proxy-target-${TARGETPLATFORM} \
     cd proxy && cargo build --release --offline --locked -p gw-proxy \
     && cp target/release/gw-proxy /gw-proxy

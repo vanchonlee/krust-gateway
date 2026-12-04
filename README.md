@@ -11,8 +11,9 @@ Kubernetes ──watch──▶ controller (Go) ──delta xDS, gw.v1alpha1 typ
 The controller compiles Gateways and their routes into a small protobuf
 contract and serves it over delta xDS; one proxy Deployment per Gateway
 applies it. It passes the upstream Gateway API v1.7.0 conformance suite for
-the `GATEWAY-HTTP`, `GATEWAY-GRPC` and `GATEWAY-TLS` profiles with the
-features it claims ([docs/conformance.md](docs/conformance.md)).
+the `GATEWAY-HTTP`, `GATEWAY-GRPC`, `GATEWAY-TLS`, `GATEWAY-TCP` and `GATEWAY-UDP`
+profiles with the features it claims
+([docs/conformance.md](docs/conformance.md)).
 
 **Status: early (v0.1.1).** Tested on kind, not yet run in production. The
 xDS contract (`gw.v1alpha1`) and the flags may still change.

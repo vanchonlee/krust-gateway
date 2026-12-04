@@ -20,21 +20,27 @@ Legend: ✅ written and tested · partial · ⬜ not started · — not needed
 `test/conformance/run.sh` runs the official v1.7.0 suite on a local kind
 cluster, profiles `GATEWAY-HTTP`, `GATEWAY-GRPC`, `GATEWAY-TLS`, `GATEWAY-TCP`
 and `GATEWAY-UDP`, with the
-extended features listed in the script. Latest run (2026-12-04, xDS over TLS
-with proxy token checks, before the features added since were claimed): **95
-tests pass, 0 fail, 75 skipped**. The skipped tests covered features not
-claimed then: TLSRoute terminate and mixed modes (with
-BackendTLSPolicyTLSRouteTerminate), TCP/UDP routes, ListenerSet, frontend
-mTLS, mirror, CORS, WebSocket, H2C backends, static addresses and Mesh.
+extended features listed in the script. Latest run (2026-12-04): **140
+tests pass, 0 fail, 30 skipped**.
 
-Passing in that run: every core test of the three profiles, including HTTPS listeners
-(TLS terminated by the proxy, certificate chosen by SNI), TLS passthrough by
-SNI, invalid certificateRefs, listener isolation, hostname intersection,
-ReferenceGrant and status (observed generation, attachedRoutes, foreign
-conditions kept); and the claimed extended features, among them request
-and backend timeouts, retries on codes and connection errors, GRPCRoute
-named rules and header modifiers, and BackendTLSPolicy (CA references,
-conflicts, SAN validation, gRPC over backend TLS, status).
+Passing: every core test of the five profiles, including HTTPS listeners
+(TLS terminated by the proxy, certificate chosen by SNI), TLS passthrough
+and terminate by SNI, mixed modes on one port, TCPRoute and UDPRoute
+(attachment, weights, ReferenceGrant, invalid backends), invalid
+certificateRefs, listener isolation, hostname intersection, ReferenceGrant
+and status; and the claimed extended features, among them ListenerSet,
+frontend client certificate validation (with insecure fallback), request
+mirrors (multiple, by percentage), CORS, WebSocket and h2c backends, request
+and backend timeouts, retries, GRPCRoute named rules and header modifiers,
+and BackendTLSPolicy.
+
+Skipped: Mesh (23 tests, not a goal) and seven Gateway tests of features
+not claimed yet: static addresses (GatewayStaticAddresses,
+GatewayOptionalAddressValue), infrastructure metadata and parametersRef
+(GatewayInfrastructureMetadata, GatewayInvalidParametersRef), a client
+certificate for backends (GatewayTLSBackendClientCertificate,
+GatewayInvalidTLSBackendConfiguration), and misdirected-request detection
+on HTTPS listeners (HTTPRouteHTTPSListenerDetectMisdirectedRequests).
 
 ## Gateway
 

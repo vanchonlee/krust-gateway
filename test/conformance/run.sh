@@ -4,6 +4,8 @@
 # loads the images, installs the Helm chart, and runs the suite as a Job.
 # The log goes to .kind/conformance.log, the summary to stdout.
 #
+# CARGO_BUILD_JOBS, when set, limits the proxy image build's parallel jobs.
+#
 # kubectl, helm and kind only ever use .kind/kubeconfig, never the default
 # kubeconfig or any other cluster.
 set -euo pipefail
@@ -73,7 +75,7 @@ CGO_ENABLED=0 GOOS=linux GOARCH=$ARCH go -C controller build -o "$PWD/bin/linux/
 (cd test/conformance && CGO_ENABLED=0 GOOS=linux GOARCH=$ARCH go test -c -o "$OLDPWD/bin/linux/conformance.test" .)
 docker build -q -f build/controller.Dockerfile -t pingora-gateway-controller:dev . >/dev/null
 (cd proxy && cargo vendor --locked --versioned-dirs vendor >/dev/null 2>&1)
-docker build -q -f build/proxy.Dockerfile -t pingora-gateway-proxy:dev . >/dev/null
+docker build -q ${CARGO_BUILD_JOBS:+--build-arg CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS} -f build/proxy.Dockerfile -t pingora-gateway-proxy:dev . >/dev/null
 docker build -q -f build/conformance.Dockerfile -t gw-conformance:dev . >/dev/null
 kind load docker-image --name "$CLUSTER" pingora-gateway-controller:dev pingora-gateway-proxy:dev gw-conformance:dev >/dev/null
 
@@ -93,9 +95,13 @@ done
 
 kubectl -n gw-conformance delete job conformance --ignore-not-found >/dev/null 2>&1 || true
 sed "s/FEATURES/$FEATURES/" test/conformance/job.yaml | kubectl apply -f - >/dev/null
-# The Job's pod appears a moment after the Job; logs work once it runs.
-for _ in $(seq 90); do
-  kubectl -n gw-conformance logs job/conformance --tail=1 >/dev/null 2>&1 && break
+# The Job's pod appears a moment after the Job; logs work once its container
+# has started. `kubectl logs` can succeed earlier, while the image is still
+# being set up, and then return at once, so wait for the phase instead.
+for _ in $(seq 150); do
+  case "$(kubectl -n gw-conformance get pod -l job-name=conformance -o jsonpath='{.items[0].status.phase}' 2>/dev/null)" in
+    Running|Succeeded|Failed) break ;;
+  esac
   sleep 2
 done
 echo "suite running; log in .kind/conformance.log"
