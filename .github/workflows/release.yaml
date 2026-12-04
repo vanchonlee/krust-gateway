@@ -200,18 +200,22 @@ jobs:
         run: |
           gwapi=$(awk '$1 == "sigs.k8s.io/gateway-api" { print $2 }' controller/go.mod)
           kubectl apply --server-side -f "https://github.com/kubernetes-sigs/gateway-api/releases/download/$gwapi/standard-install.yaml"
+      # Pull secrets are needed only while the packages are private.
+      - name: Namespaces and pull secrets
+        run: |
+          for ns in pingora-gateway-system smoke; do
+            kubectl create namespace "$ns"
+            kubectl -n "$ns" create secret docker-registry ghcr --docker-server=ghcr.io \
+              --docker-username="${{ github.actor }}" --docker-password="${{ secrets.GITHUB_TOKEN }}"
+          done
+      # A server dry run creates nothing, so the namespace has to exist
+      # already for the namespaced objects to be checked.
       - name: install.yaml is accepted
         run: |
           gh release download "$GITHUB_REF_NAME" -p install.yaml -D dist
           kubectl apply --dry-run=server -f dist/install.yaml
       - name: Install the chart from GHCR
         run: |
-          # Pull secrets are needed only while the packages are private.
-          for ns in pingora-gateway-system smoke; do
-            kubectl create namespace "$ns"
-            kubectl -n "$ns" create secret docker-registry ghcr --docker-server=ghcr.io \
-              --docker-username="${{ github.actor }}" --docker-password="${{ secrets.GITHUB_TOKEN }}"
-          done
           echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
           helm install pingora-gateway "oci://$REGISTRY/charts/pingora-gateway" --version "$VERSION" \
             --namespace pingora-gateway-system \
