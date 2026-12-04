@@ -3,11 +3,15 @@
 //! Per request: route with gw-route, then either answer (404, 500, 503,
 //! redirect) or forward to a round-robin endpoint of the chosen backend, with
 //! the rule's header and URL edits. HTTPS ports terminate TLS with the
-//! certificate matching the client's SNI. TLS ports pass connections
-//! through to the TLSRoute backend chosen by SNI (see `passthrough`). Timeouts and retries follow the
+//! certificate matching the client's SNI. Timeouts and retries follow the
 //! rule (see gw_route::attempts); a timeout answers 504. Backends with a
 //! BackendTLSPolicy are reached over TLS (see `upstream_tls`). Not applied
 //! yet: mirrors, CORS, ExternalAuth (fails closed), session persistence.
+//!
+//! TLS ports pass connections through to the TLSRoute backend chosen by SNI,
+//! or terminate TLS and forward plain TCP, per SNI; TCP ports forward to
+//! their TCPRoute backend (see `stream`). UDP ports relay datagrams to their
+//! UDPRoute backend (see `udp`).
 //!
 //! The snapshot comes from the controller over delta xDS (gw-xds-client), on
 //! a thread of its own. No listener port is opened before the first complete
@@ -24,24 +28,26 @@
 //!   controller to a projected token for the xDS audience.
 //! - `GW_NODE_ID`: "<namespace>/<gateway>", required
 //! - `GW_LISTEN_PORTS`: comma-separated Gateway listener ports, each followed
-//!   by "/https" when it terminates TLS or "/tls" for TLS passthrough, e.g.
-//!   "80,443/https,8443/tls"; default "8080".
+//!   by what it serves unless it is HTTP: "/https", "/tls" (TLSRoute),
+//!   "/tcp" or "/udp", e.g. "80,443/https,8443/tls,53/udp"; default "8080".
 //! - `GW_THREADS`: worker threads per listener port; default the CPUs the
 //!   container may use (its cgroup CPU limit, else the machine's).
 //!   The controller sets them from the Gateway; a port change restarts the pod.
-//! - `GW_MAX_IN_FLIGHT`: requests and passthrough connections handled at
+//! - `GW_MAX_IN_FLIGHT`: requests, connections and UDP sessions handled at
 //!   once; past it requests get 503 (see `limit`). Default from the
 //!   container's memory limit; 0 means none.
 //! - `GW_METRICS_PORT`: port serving Prometheus `/metrics` (see `metrics`);
-//!   default 9091, 0 turns it off.
+//!   default 9091, 0 turns it off. Off as well when a TCP-based listener
+//!   uses that port.
 //! - `GW_ACCESS_LOG`: "off" turns off the JSON access log on stdout (see
 //!   `access_log`).
 
 mod access_log;
 mod limit;
 mod metrics;
-mod passthrough;
+mod stream;
 mod tls;
+mod udp;
 mod upstream_tls;
 
 use std::net::SocketAddr;
@@ -50,7 +56,7 @@ use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
 use async_trait::async_trait;
-use gw_model::v1alpha1::{AppProtocol, Backend, Cert, EndpointSet, HttpRouteTable, Listener, TlsRouteTable};
+use gw_model::v1alpha1::{AppProtocol, Backend, Cert, EndpointSet, HttpRouteTable, L4RouteTable, Listener, TlsRouteTable};
 use gw_route::attempts::{Attempts, Failure};
 use gw_route::{Config, Decision, EditHeaders, EditRequest, Forward, Response, Scheme};
 use gw_xds_client::{Client, Resources};
@@ -63,6 +69,7 @@ use pingora::protocols::Digest;
 use pingora::proxy::FailToProxy;
 use pingora::{ErrorSource, ErrorType};
 use pingora::prelude::*;
+use pingora::services::background::background_service;
 use metrics::{METRICS, labels};
 use tls::{CertStore, SniCerts};
 use upstream_tls::{SanVerdict, UpstreamTls, UpstreamTlsStore};
@@ -193,18 +200,7 @@ impl ProxyHttp for GatewayProxy {
                     format!("backend {}: BackendTLSPolicy has no usable CA", f.upstream.backend.name),
                 );
             }
-            Some(UpstreamTls::Tls(t)) => {
-                let mut peer = HttpPeer::new(addr, true, t.sni.clone());
-                let o = &mut peer.options;
-                o.verify_cert = true;
-                // With subjectAltNames the hostname is for SNI only; the
-                // hook checks the SANs instead.
-                o.verify_hostname = t.san_hook.is_none();
-                o.ca = t.ca.clone();
-                o.upstream_tls_handshake_complete_hook = t.san_hook.clone();
-                peer.group_key = t.group_key;
-                peer
-            }
+            Some(UpstreamTls::Tls(t)) => t.peer(addr),
         };
         ctx.attempt_deadline = limit.map(|l| Instant::now() + l);
         if let Some(l) = limit {
@@ -447,8 +443,10 @@ fn run_xds(
     // nothing.
     let build = |res: &Resources| -> Result<(Snapshot, CertStore), String> {
         let tls_tables = res.all::<TlsRouteTable>()?;
+        let l4_tables = res.all::<L4RouteTable>()?;
         let routes = Config::new(res.all::<HttpRouteTable>()?, res.all::<Backend>()?, res.all::<EndpointSet>()?)
             .and_then(|c| c.with_tls(tls_tables))
+            .and_then(|c| c.with_l4(l4_tables))
             .map_err(|e| e.to_string())?;
         let cert_store = CertStore::new(&res.all::<Listener>()?, res.all::<Cert>()?)?;
         let upstream_tls = UpstreamTlsStore::new(&res.all::<Backend>()?);
@@ -501,7 +499,7 @@ fn main() {
     let ports: Vec<(u16, Port)> = env("GW_LISTEN_PORTS")
         .unwrap_or_else(|| "8080".into())
         .split(',')
-        .map(|p| parse_port(p).expect("GW_LISTEN_PORTS must be comma-separated ports, each optionally followed by /https or /tls"))
+        .map(|p| parse_port(p).expect("GW_LISTEN_PORTS must be comma-separated ports, each optionally followed by /https, /tls, /tcp or /udp"))
         .collect();
 
     let mut server = Server::new(Some(Opt::parse_args())).expect("server config");
@@ -544,9 +542,22 @@ fn main() {
             Port::Http => Scheme::Http,
             Port::Https => Scheme::Https,
             Port::Tls => {
-                let app = passthrough::Passthrough { port, config: config.clone() };
-                let mut svc = pingora::services::listening::Service::new(format!("tls passthrough {port}"), app);
+                let app = stream::TlsPort::new(port, config.clone(), certs.clone());
+                let mut svc = pingora::services::listening::Service::new(format!("tls {port}"), app);
                 svc.add_tcp(&addr);
+                server.add_service(svc);
+                continue;
+            }
+            Port::Tcp => {
+                let app = stream::TcpPort { port, config: config.clone() };
+                let mut svc = pingora::services::listening::Service::new(format!("tcp {port}"), app);
+                svc.add_tcp(&addr);
+                server.add_service(svc);
+                continue;
+            }
+            Port::Udp => {
+                let mut svc = background_service(&format!("udp {port}"), udp::UdpPort { port, config: config.clone() });
+                svc.threads = Some(threads);
                 server.add_service(svc);
                 continue;
             }
@@ -572,7 +583,7 @@ fn main() {
         server.add_service(svc);
     }
 
-    if ports.iter().any(|&(p, _)| p == metrics_port) {
+    if ports.iter().any(|&(p, kind)| p == metrics_port && kind != Port::Udp) {
         warn!("metrics port {metrics_port} is also a listener port: no metrics served; set GW_METRICS_PORT");
     } else if metrics_port > 0 {
         let mut svc = pingora::services::listening::Service::new("metrics".into(), metrics::MetricsApp);
@@ -600,17 +611,23 @@ fn failure(e: &Error) -> Failure {
 enum Port {
     Http,
     Https,
-    /// TLS passthrough, routed by SNI.
+    /// TLSRoute, routed by SNI: passthrough or terminate.
     Tls,
+    /// TCPRoute.
+    Tcp,
+    /// UDPRoute; served outside Pingora.
+    Udp,
 }
 
-/// Parses "80", "443/https" or "443/tls".
+/// Parses "80", "443/https", "443/tls", "5432/tcp" or "53/udp".
 fn parse_port(s: &str) -> Option<(u16, Port)> {
     let s = s.trim();
     let (port, kind) = match s.split_once('/') {
         None => (s, Port::Http),
         Some((port, "https")) => (port, Port::Https),
         Some((port, "tls")) => (port, Port::Tls),
+        Some((port, "tcp")) => (port, Port::Tcp),
+        Some((port, "udp")) => (port, Port::Udp),
         Some(_) => return None,
     };
     Some((port.parse().ok()?, kind))
@@ -625,7 +642,9 @@ mod tests {
         assert_eq!(parse_port("80"), Some((80, Port::Http)));
         assert_eq!(parse_port(" 443/https"), Some((443, Port::Https)));
         assert_eq!(parse_port("8443/tls"), Some((8443, Port::Tls)));
-        assert!(parse_port("443/udp").is_none());
+        assert_eq!(parse_port("5432/tcp"), Some((5432, Port::Tcp)));
+        assert_eq!(parse_port("53/udp"), Some((53, Port::Udp)));
+        assert!(parse_port("443/quic").is_none());
         assert!(parse_port("x").is_none());
     }
 }

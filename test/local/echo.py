@@ -1,10 +1,12 @@
-"""Answers every request with its method, path and headers as plain text.
+"""Answers every request with its method, path and headers as plain text,
+and every UDP datagram to the same port number with "echo: " and the datagram.
 
 Query parameters for timeout and retry tests:
   delay=<ms>                 wait before answering
   fail=<n>&key=<k>           answer 500 (or status=<code>) to the first n
                              requests that carry key k
 """
+import socket
 import sys
 import threading
 import time
@@ -36,4 +38,13 @@ class Echo(BaseHTTPRequestHandler):
         pass
 
 
+def udp_echo(port):
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.bind(("127.0.0.1", port))
+    while True:
+        data, client = s.recvfrom(65535)
+        s.sendto(b"echo: " + data, client)
+
+
+threading.Thread(target=udp_echo, args=(int(sys.argv[1]),), daemon=True).start()
 ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), Echo).serve_forever()

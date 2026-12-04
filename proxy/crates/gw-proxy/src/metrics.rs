@@ -32,11 +32,13 @@ pub struct Metrics {
     pub duration: Family<Histogram>,
     /// Response body bytes sent to clients, by port and route.
     pub response_bytes: Family<Counter>,
-    /// Requests and connections refused because the in-flight limit was
-    /// reached, by port and kind ("http" or "tls").
+    /// Requests, connections and UDP sessions refused because the in-flight
+    /// limit was reached, by port and kind ("http", "tls", "tcp" or "udp").
     pub rejected: Family<Counter>,
-    /// TLS passthrough connections, by port and outcome.
-    pub passthrough: Family<Counter>,
+    /// Connections to TLS and TCP ports and UDP sessions, by port, mode
+    /// ("passthrough", "terminate", "tcp", "udp"; "tls" before the SNI is
+    /// known) and outcome.
+    pub connections: Family<Counter>,
     /// Configuration updates from the controller, by result ("applied" or "refused").
     pub config_updates: Family<Counter>,
     /// When the last update was applied, in seconds since the epoch.
@@ -55,10 +57,14 @@ impl Metrics {
             response_bytes: Family::new("gw_http_response_body_bytes_total", "Response body bytes sent to clients.", "counter"),
             rejected: Family::new(
                 "gw_overload_rejected_total",
-                "Requests (503) and TLS connections (closed) refused at the in-flight limit.",
+                "Requests (503), connections (closed) and UDP sessions (dropped) refused at the in-flight limit.",
                 "counter",
             ),
-            passthrough: Family::new("gw_tls_passthrough_connections_total", "TLS passthrough connections by outcome.", "counter"),
+            connections: Family::new(
+                "gw_stream_connections_total",
+                "Connections to TLS and TCP ports and UDP sessions, by mode and outcome.",
+                "counter",
+            ),
             config_updates: Family::new("gw_config_updates_total", "Configuration updates from the controller.", "counter"),
             config_applied_at: Counter::default(),
         }
@@ -76,10 +82,10 @@ impl Metrics {
         self.duration.render(&mut out);
         self.response_bytes.render(&mut out);
         self.rejected.render(&mut out);
-        self.passthrough.render(&mut out);
+        self.connections.render(&mut out);
         self.config_updates.render(&mut out);
         let (in_flight, max) = limit::state();
-        gauge(&mut out, "gw_in_flight", "HTTP requests and TLS passthrough connections in progress.", in_flight);
+        gauge(&mut out, "gw_in_flight", "HTTP requests, TLS and TCP connections and UDP sessions in progress.", in_flight);
         gauge(&mut out, "gw_in_flight_limit", "In-flight limit; 0 means none.", max);
         gauge(
             &mut out,

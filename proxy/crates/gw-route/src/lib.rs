@@ -9,10 +9,13 @@
 //! and redirect, on rules and on backendRefs. ExternalAuth is not applied yet
 //! and must not be skipped, so a rule that uses it answers 500. RequestMirror
 //! and CORS are not applied yet and are skipped.
+//!
+//! Connections to TLS, TCP and UDP ports are routed by [`Config::tls_route`]
+//! and [`Config::l4_route`] (see `stream`).
 
 pub mod attempts;
-mod passthrough;
 pub mod sni;
+mod stream;
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
@@ -25,7 +28,7 @@ use gw_model::v1alpha1::http_filter::Kind;
 use gw_model::v1alpha1::path_rewrite::Kind as RewriteKind;
 use gw_model::v1alpha1::{
     Backend, EndpointSet, HeaderModifier, HttpFilter, HttpRouteTable, HttpRule, PathMatchType, PathRewrite,
-    RequestRedirect, TlsRouteTable,
+    L4RouteTable, Protocol, RequestRedirect, TlsMode, TlsRouteTable,
 };
 use http::header::{HOST, LOCATION};
 use http::uri::PathAndQuery;
@@ -53,7 +56,8 @@ impl Scheme {
 pub struct Config {
     router: Router<Arc<RuleActions>>,
     upstreams: HashMap<String, Arc<Upstream>>,
-    tls: passthrough::Tables,
+    tls: stream::TlsTables,
+    l4: stream::L4Tables,
 }
 
 /// The outcome of routing one request.
@@ -235,20 +239,34 @@ impl Config {
             let name = backend.name.clone();
             upstreams.insert(name, Arc::new(Upstream { backend, ready, fallback, next: AtomicUsize::new(0) }));
         }
-        Ok(Config { router, upstreams, tls: passthrough::Tables::default() })
+        Ok(Config { router, upstreams, tls: Default::default(), l4: Default::default() })
     }
 
-    /// Adds the TLS passthrough tables. Any invalid table rejects the set.
+    /// Adds the TLS route tables. Any invalid table rejects the set.
     pub fn with_tls(mut self, tables: impl IntoIterator<Item = TlsRouteTable>) -> Result<Self, BuildError> {
-        self.tls = passthrough::Tables::new(tables)?;
+        self.tls = stream::TlsTables::new(tables)?;
         Ok(self)
     }
 
-    /// Where a TLS passthrough connection goes, from the listener port and
-    /// the ClientHello's SNI. `None` closes the connection: no table, no
-    /// resolved backend, or a Backend not received yet.
-    pub fn passthrough(&self, port: u16, sni: Option<&str>, random: u64) -> Option<Arc<Upstream>> {
-        let name = self.tls.backend(port, sni, random)?;
+    /// Adds the TCP and UDP route tables. Any invalid table rejects the set.
+    pub fn with_l4(mut self, tables: impl IntoIterator<Item = L4RouteTable>) -> Result<Self, BuildError> {
+        self.l4 = stream::L4Tables::new(tables)?;
+        Ok(self)
+    }
+
+    /// Where a connection to a TLS port goes, from the port and the
+    /// ClientHello's SNI, and whether the proxy terminates TLS or passes it
+    /// through. `None` closes the connection: no table, no resolved backend,
+    /// or a Backend not received yet.
+    pub fn tls_route(&self, port: u16, sni: Option<&str>, random: u64) -> Option<(TlsMode, Arc<Upstream>)> {
+        let (mode, name) = self.tls.route(port, sni, random)?;
+        Some((mode, self.upstreams.get(name)?.clone()))
+    }
+
+    /// Where a connection or datagram on a TCP or UDP port goes. `None`
+    /// closes or drops it, as for [`Config::tls_route`].
+    pub fn l4_route(&self, port: u16, protocol: Protocol, random: u64) -> Option<Arc<Upstream>> {
+        let name = self.l4.backend(port, protocol, random)?;
         self.upstreams.get(name).cloned()
     }
 

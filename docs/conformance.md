@@ -1,7 +1,7 @@
 # Gateway API conformance
 
 Target: Gateway API **v1.7.0**, Gateway conformance profiles (`GATEWAY-HTTP`,
-`GATEWAY-GRPC`, `GATEWAY-TLS`), standard and experimental channels. Mesh
+`GATEWAY-GRPC`, `GATEWAY-TLS`, `GATEWAY-TCP`, `GATEWAY-UDP`), standard and experimental channels. Mesh
 features are out of scope: this is a north-south gateway.
 
 Each feature lands in up to three places:
@@ -18,14 +18,16 @@ Legend: ✅ written and tested · partial · ⬜ not started · — not needed
 ## Conformance run
 
 `test/conformance/run.sh` runs the official v1.7.0 suite on a local kind
-cluster, profiles `GATEWAY-HTTP`, `GATEWAY-GRPC` and `GATEWAY-TLS`, with the
+cluster, profiles `GATEWAY-HTTP`, `GATEWAY-GRPC`, `GATEWAY-TLS`, `GATEWAY-TCP`
+and `GATEWAY-UDP`, with the
 extended features listed in the script. Latest run (2026-12-04, xDS over TLS
-with proxy token checks): **95 tests pass, 0 fail, 75 skipped**. The skipped tests cover features not claimed
-yet: TLSRoute terminate and mixed modes (with BackendTLSPolicyTLSRouteTerminate),
-TCP/UDP routes, ListenerSet, frontend mTLS, mirror, CORS, WebSocket, H2C backends, static
-addresses and Mesh.
+with proxy token checks, before TLS terminate, TCP and UDP were claimed): **95
+tests pass, 0 fail, 75 skipped**. The skipped tests covered features not
+claimed then: TLSRoute terminate and mixed modes (with
+BackendTLSPolicyTLSRouteTerminate), TCP/UDP routes, ListenerSet, frontend
+mTLS, mirror, CORS, WebSocket, H2C backends, static addresses and Mesh.
 
-Passing: every core test of the three profiles, including HTTPS listeners
+Passing in that run: every core test of the three profiles, including HTTPS listeners
 (TLS terminated by the proxy, certificate chosen by SNI), TLS passthrough by
 SNI, invalid certificateRefs, listener isolation, hostname intersection,
 ReferenceGrant and status (observed generation, attachedRoutes, foreign
@@ -90,11 +92,11 @@ conflicts, SAN validation, gRPC over backend TLS, status).
 
 | Feature | Controller | Contract | Proxy | Notes |
 | --- | --- | --- | --- | --- |
-| TLSRoute (passthrough) | ✅ | ✅ `TlsRouteTable` | ✅ | One table per port and SNI hostname, chosen like HTTP tables; the most specific route hostname wins, then the oldest route. The proxy reads the ClientHello SNI, then splices bytes to a backend endpoint; no table or no resolved backend closes the connection. TLS listeners in mode Terminate are refused (Accepted False, UnsupportedValue). |
-| TLSRouteModeTerminate | ⬜ | ✅ `TLS_MODE_TERMINATE` | ⬜ | |
-| TLSRouteModeMixed | ⬜ | ✅ mode per table | ⬜ | One port, per-SNI choice between the two above. |
-| TCPRoute | ⬜ | ✅ `L4RouteTable` | ⬜ | Pingora `ServerApp`. |
-| UDPRoute | ⬜ | ✅ `L4RouteTable` | ⬜ | Pingora has no UDP. Plain tokio in the same binary. |
+| TLSRoute (passthrough) | ✅ | ✅ `TlsRouteTable` | ✅ | One table per port and SNI hostname, chosen like HTTP tables; the most specific route hostname wins, then the oldest route. The proxy reads the ClientHello SNI, then splices bytes to a backend endpoint; no table or no resolved backend closes the connection. |
+| TLSRouteModeTerminate | ✅ | ✅ `TLS_MODE_TERMINATE`, `Listener.cert_names` | ✅ | Listener certificates checked as for HTTPS. The proxy replays the ClientHello into a handshake with the certificate chosen by SNI, then forwards plain TCP; a backend with a BackendTLSPolicy is reached over TLS (BackendTLSPolicyTLSRouteTerminate). |
+| TLSRouteModeMixed | ✅ | ✅ mode per table | ✅ | Terminate and Passthrough listeners share a port; each table takes the mode of the listener owning its hostname. |
+| TCPRoute | ✅ | ✅ `L4RouteTable` | ✅ | One table per listener; every attached route is Accepted and counted, only the oldest carries traffic. Weighted backends, then round-robin endpoints, per connection (Pingora `ServerApp`); a BackendTLSPolicy makes the backend connection TLS. |
+| UDPRoute | ✅ | ✅ `L4RouteTable` | ✅ | Pingora has no UDP: plain tokio in the same binary. A session per client address picks a backend and endpoint with its first datagram and ends after 60 s idle. Proxy Services and container ports use protocol UDP. |
 
 ## BackendTLSPolicy
 

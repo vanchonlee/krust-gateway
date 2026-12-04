@@ -68,18 +68,6 @@ func portProtocol(l *gwv1alpha1.Listener) corev1.Protocol {
 	return corev1.ProtocolTCP
 }
 
-// readinessPort is a TCP port the proxy opens once it has its first
-// configuration: the first TCP listener port, else the metrics port, which
-// the proxy serves unless a TCP listener takes it.
-func readinessPort(listeners []*gwv1alpha1.Listener) int32 {
-	for _, l := range listeners {
-		if portProtocol(l) == corev1.ProtocolTCP {
-			return int32(l.Port)
-		}
-	}
-	return proxyMetricsPort
-}
-
 // proxyLabels go on every object made for a Gateway's proxies.
 func proxyLabels(gw *gwv1.Gateway) map[string]string {
 	return map[string]string{gatewayLabel: gatewayLabelValue(gw.Name), "app.kubernetes.io/name": "gw-proxy"}
@@ -128,8 +116,12 @@ func (r *Reconciler) provision(ctx context.Context, gw *gwv1.Gateway, listeners 
 			// Lets the non-root proxy bind listener ports below 1024.
 			Sysctls: []corev1.Sysctl{{Name: "net.ipv4.ip_unprivileged_port_start", Value: "0"}},
 		}
+		// The proxy opens every port once it has its first configuration.
+		// The metrics port is open even on a Gateway with only UDP
+		// listeners, and probing it opens no connection to a TCPRoute
+		// backend. A TCP listener on that port serves it instead.
 		probe := &corev1.Probe{
-			ProbeHandler:  corev1.ProbeHandler{TCPSocket: &corev1.TCPSocketAction{Port: intstr.FromInt32(readinessPort(listeners))}},
+			ProbeHandler:  corev1.ProbeHandler{TCPSocket: &corev1.TCPSocketAction{Port: intstr.FromInt32(proxyMetricsPort)}},
 			PeriodSeconds: 2,
 		}
 		c := corev1.Container{

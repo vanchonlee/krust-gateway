@@ -14,12 +14,14 @@ use std::any::Any;
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use gw_model::v1alpha1::subject_alt_name::Kind as SanKind;
 use gw_model::v1alpha1::{Backend, BackendTls};
 use log::warn;
-use pingora::protocols::tls::HandshakeCompleteHook;
+use pingora::protocols::tls::{HandshakeCompleteHook, SslDigest};
+use pingora::upstreams::peer::HttpPeer;
 use pingora::protocols::tls::TlsRef;
 use pingora::tls::x509::X509;
 
@@ -40,6 +42,29 @@ pub struct TlsSettings {
     /// Keeps the connection pools of different policies apart: Pingora's
     /// pool key covers the SNI but not the CA or the SANs.
     pub group_key: u64,
+}
+
+impl TlsSettings {
+    /// A peer that reaches `addr` over TLS with these settings.
+    pub fn peer(&self, addr: SocketAddr) -> HttpPeer {
+        let mut peer = HttpPeer::new(addr, true, self.sni.clone());
+        let o = &mut peer.options;
+        o.verify_cert = true;
+        // With subjectAltNames the hostname is for SNI only; the hook checks
+        // the SANs instead.
+        o.verify_hostname = self.san_hook.is_none();
+        o.ca = self.ca.clone();
+        o.upstream_tls_handshake_complete_hook = self.san_hook.clone();
+        peer.group_key = self.group_key;
+        peer
+    }
+
+    /// Whether a connection made with [`TlsSettings::peer`] may be used: its
+    /// certificate carries one of the policy's subjectAltNames, if it lists
+    /// any.
+    pub fn accepts(&self, digest: Option<&SslDigest>) -> bool {
+        self.san_hook.is_none() || digest.and_then(|d| d.extension.get::<SanVerdict>()) == Some(&SanVerdict(true))
+    }
 }
 
 /// The TLS settings of every backend that has a BackendTLSPolicy.

@@ -119,12 +119,6 @@ func TestL4ListenersGetTheirProtocols(t *testing.T) {
 	if got := listenArg([]*gwv1alpha1.Listener{udp, tcp, tls}); got != "53/udp,5432/tcp,8443/tls" {
 		t.Errorf("GW_LISTEN_PORTS %q", got)
 	}
-	if p := readinessPort([]*gwv1alpha1.Listener{udp, tcp}); p != 5432 {
-		t.Errorf("readiness port %d, want the TCP listener", p)
-	}
-	if p := readinessPort([]*gwv1alpha1.Listener{udp}); p != proxyMetricsPort {
-		t.Errorf("readiness port %d, want the metrics port without a TCP listener", p)
-	}
 	if portProtocol(udp) != corev1.ProtocolUDP || portProtocol(tcp) != corev1.ProtocolTCP {
 		t.Error("port protocols")
 	}

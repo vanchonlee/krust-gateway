@@ -4,6 +4,19 @@ All notable changes are listed here. The project follows
 [Semantic Versioning](https://semver.org/); before 1.0, minor versions may
 break the contract or flags.
 
+## Unreleased
+
+- TLS listeners in mode Terminate: the proxy terminates TLS with the
+  listener's certificate for the SNI and forwards plain TCP, or TLS when the
+  backend has a BackendTLSPolicy. Terminate and Passthrough listeners can
+  share a port.
+- TCPRoute and UDPRoute on TCP and UDP listeners. Proxy Services and
+  container ports of UDP listeners use protocol UDP.
+- The proxy readiness probe checks the metrics port, open on every Gateway.
+- The metric `gw_tls_passthrough_connections_total` is now
+  `gw_stream_connections_total`, with modes `passthrough`, `terminate`,
+  `tcp` and `udp`.
+
 ## v0.1.1 (2026-12-04)
 
 Installable without building anything.

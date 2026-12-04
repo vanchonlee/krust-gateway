@@ -32,6 +32,6 @@ spec:
         - -test.v
         - -test.timeout=120m
         - -gateway-class=pingora
-        - -conformance-profiles=GATEWAY-HTTP,GATEWAY-GRPC,GATEWAY-TLS
+        - -conformance-profiles=GATEWAY-HTTP,GATEWAY-GRPC,GATEWAY-TLS,GATEWAY-TCP,GATEWAY-UDP
         - -supported-features=FEATURES
         - -cleanup-base-resources=false

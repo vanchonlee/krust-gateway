@@ -14,7 +14,7 @@ mkdir -p .kind
 export KUBECONFIG="$PWD/.kind/kubeconfig"
 
 # Extended features the implementation claims. Core features of the
-# GATEWAY-HTTP profile are always tested.
+# profiles in job.yaml are always tested.
 FEATURES=$(paste -sd, - <<'LIST'
 GatewayPort8080
 GatewayHTTPListenerIsolation
@@ -43,6 +43,10 @@ GRPCRouteNamedRouteRule
 GRPCRouteRequestHeaderModifier
 BackendTLSPolicy
 BackendTLSPolicySANValidation
+TLSRouteModeTerminate
+TLSRouteModeMixed
+TCPRoute
+UDPRoute
 LIST
 )
 

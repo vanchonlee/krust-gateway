@@ -9,9 +9,9 @@ tmp=$(mktemp -d)
 cleanup() { kill -9 "${pids[@]}" 2>/dev/null || true; rm -rf "$tmp"; }
 trap cleanup EXIT
 
-# A self-signed certificate for the HTTPS listener.
+# A self-signed certificate for the HTTPS and TLS listeners.
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 \
-  -subj /CN=api.example.com -addext subjectAltName=DNS:api.example.com \
+  -subj /CN=api.example.com -addext subjectAltName=DNS:api.example.com,DNS:plain.example.com,DNS:reencrypt.example.com \
   -keyout "$tmp/key.pem" -out "$tmp/cert.pem" 2>/dev/null
 {
   printf 'apiVersion: v1\nkind: Secret\nmetadata: {namespace: web, name: api-cert}\ntype: kubernetes.io/tls\nstringData:\n'
@@ -25,7 +25,7 @@ openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 
 python3 test/local/echo.py 9001 & pids+=($!)
 openssl s_server -quiet -www -accept 9443 -cert "$tmp/cert.pem" -key "$tmp/key.pem" >/dev/null 2>&1 & pids+=($!)
 bin/gw-controller -xds-listen 127.0.0.1:18000 -static "test/local/edge.yaml,$tmp/secret.yaml" 2>/tmp/gw-controller.log & pids+=($!)
-GW_NODE_ID=web/edge GW_XDS_ADDRESS=http://127.0.0.1:18000 GW_LISTEN_PORTS=8080,8443/https,8444/tls RUST_LOG=info \
+GW_NODE_ID=web/edge GW_XDS_ADDRESS=http://127.0.0.1:18000 GW_LISTEN_PORTS=8080,8443/https,8444/tls,8445/tcp,8446/udp RUST_LOG=info \
   proxy/target/debug/gw-proxy 2>/tmp/gw-proxy.log & pids+=($!)
 
 for _ in $(seq 50); do
@@ -68,6 +68,14 @@ check "tls passthrough: the backend's own TLS answers" "s_server" \
   "$(curl -s --cacert "$tmp/cert.pem" --resolve api.example.com:8444:127.0.0.1 https://api.example.com:8444/)"
 check "tls passthrough: SNI without a route is closed" "000" \
   "$(curl -s -o /dev/null -w '%{http_code}' -k --resolve other.example.com:8444:127.0.0.1 https://other.example.com:8444/)"
+check "tls terminate: certificate for the SNI, then plain TCP to the backend" "GET /plain" \
+  "$(curl -s --cacert "$tmp/cert.pem" --resolve plain.example.com:8444:127.0.0.1 https://plain.example.com:8444/plain)"
+check "tls terminate: re-encrypted as the backend's BackendTLSPolicy says" "s_server" \
+  "$(curl -s --cacert "$tmp/cert.pem" --resolve reencrypt.example.com:8444:127.0.0.1 https://reencrypt.example.com:8444/)"
+check "tcp: bytes go to the TCPRoute backend" "GET /over-tcp" \
+  "$(curl -s localhost:8445/over-tcp)"
+check "udp: datagrams go to the UDPRoute backend and back" "echo: ping" \
+  "$(python3 -c 'import socket; s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(2); s.sendto(b"ping", ("127.0.0.1", 8446)); print(s.recv(100).decode())')"
 check "backend tls: verified against the policy CA, SNI = hostname" "s_server" \
   "$(curl -s -H 'host: api.example.com' localhost:8080/btls/ok)"
 check "backend tls: certificate not for the hostname: 502" "502" "$(code /btls/wrong-name)"
