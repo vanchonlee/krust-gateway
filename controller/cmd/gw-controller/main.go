@@ -41,7 +41,7 @@ import (
 	"github.com/vanchonlee/pingora-gateway/controller/internal/xdsauth"
 )
 
-// version is set at build time (-ldflags "-X main.version=0.1.1"); "dev"
+// version is set at build time (-ldflags "-X main.version=0.2.0"); "dev"
 // for local builds.
 var version = "dev"
 

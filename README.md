@@ -15,7 +15,7 @@ the `GATEWAY-HTTP`, `GATEWAY-GRPC`, `GATEWAY-TLS`, `GATEWAY-TCP` and `GATEWAY-UD
 profiles with the features it claims
 ([docs/conformance.md](docs/conformance.md)).
 
-**Status: early (v0.1.1).** Tested on kind, not yet run in production. The
+**Status: early (v0.2.0).** Tested on kind, not yet run in production. The
 xDS contract (`gw.v1alpha1`) and the flags may still change.
 
 This project is not affiliated with or endorsed by Cloudflare; it uses
@@ -39,19 +39,19 @@ an `install.yaml` rendered from it. The controller runs in
 
    ```sh
    helm install pingora-gateway oci://ghcr.io/vanchonlee/charts/pingora-gateway \
-     --version 0.1.1 --namespace pingora-gateway-system --create-namespace
+     --version 0.2.0 --namespace pingora-gateway-system --create-namespace
    ```
 
    or without Helm:
 
    ```sh
-   kubectl apply -f https://github.com/vanchonlee/pingora-gateway/releases/download/v0.1.1/install.yaml
+   kubectl apply -f https://github.com/vanchonlee/pingora-gateway/releases/download/v0.2.0/install.yaml
    ```
 
 3. A Gateway and a route:
 
    ```sh
-   kubectl apply -f https://raw.githubusercontent.com/vanchonlee/pingora-gateway/v0.1.1/deploy/kind/smoke.yaml
+   kubectl apply -f https://raw.githubusercontent.com/vanchonlee/pingora-gateway/v0.2.0/deploy/kind/smoke.yaml
    kubectl -n smoke wait gateway/edge --for=condition=Programmed
    kubectl -n smoke port-forward svc/pingora-edge 8080:80 &
    curl -s localhost:8080/ | grep -i x-gateway

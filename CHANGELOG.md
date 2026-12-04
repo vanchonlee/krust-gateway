@@ -4,18 +4,49 @@ All notable changes are listed here. The project follows
 [Semantic Versioning](https://semver.org/); before 1.0, minor versions may
 break the contract or flags.
 
-## Unreleased
+## v0.2.0 (2026-12-04)
 
+Gateway API v1.7.0 conformance on kind, profiles `GATEWAY-HTTP`,
+`GATEWAY-GRPC`, `GATEWAY-TLS`, `GATEWAY-TCP` and `GATEWAY-UDP`: 147 tests
+pass, 0 fail; the 23 skipped are Mesh.
+
+Breaking:
+
+- The metric `gw_tls_passthrough_connections_total` is now
+  `gw_stream_connections_total`, with modes `passthrough`, `terminate`,
+  `tcp` and `udp`. Update dashboards and alerts.
+
+Added:
+
+- ListenerSet: listeners merged into their Gateway when its
+  allowedListeners selects them, with conflicts, route attachment and status
+  per ListenerSet.
 - TLS listeners in mode Terminate: the proxy terminates TLS with the
   listener's certificate for the SNI and forwards plain TCP, or TLS when the
   backend has a BackendTLSPolicy. Terminate and Passthrough listeners can
   share a port.
 - TCPRoute and UDPRoute on TCP and UDP listeners. Proxy Services and
   container ports of UDP listeners use protocol UDP.
+- Frontend client certificate validation (`spec.tls.frontend`), per port or
+  default, with the AllowInsecureFallback mode.
+- Client certificate for backends (`spec.tls.backend.clientCertificateRef`),
+  presented on every TLS connection to a backend; ResolvedRefs on the
+  Gateway.
+- HTTPRoute request mirrors (several per rule, by percentage), CORS, and
+  WebSocket backends.
+- Gateway addresses: an IPAddress value becomes an externalIP of the proxy
+  Service (AddressNotUsable if another Service holds it); an empty value
+  reports the cluster IP; other types are UnsupportedAddress.
+- `spec.infrastructure` labels and annotations on the proxy ServiceAccount,
+  Deployment, pods and Service. A parametersRef is refused
+  (InvalidParameters): the controller takes no parameters.
+- 421 Misdirected Request when, on an HTTPS port, the request's Host
+  selects another listener than the TLS SNI.
 - The proxy readiness probe checks the metrics port, open on every Gateway.
-- The metric `gw_tls_passthrough_connections_total` is now
-  `gw_stream_connections_total`, with modes `passthrough`, `terminate`,
-  `tcp` and `udp`.
+
+Not done yet: the proxy side of the ExternalAuth filter (rules with it
+answer 500) and of session persistence, GatewayListenerFilters, address
+routability and ClusterTrustBundle.
 
 ## v0.1.1 (2026-12-04)
 
