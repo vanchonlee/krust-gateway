@@ -19,8 +19,11 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	crcontroller "sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
 	gwv1beta1 "sigs.k8s.io/gateway-api/apis/v1beta1"
 
@@ -41,6 +44,14 @@ type Reconciler struct {
 	XDSAddress string
 	// Kinds are the Gateway API kinds the cluster serves (DetectKinds).
 	Kinds Kinds
+	// Leading reports whether this replica writes to the cluster: proxy
+	// objects and status. Every replica compiles and serves xDS, so proxies
+	// may connect to any of them; only the leader writes. nil means always.
+	Leading func() bool
+	// Elected, when set, is closed once this replica leads, which starts a
+	// reconcile so the new leader writes what changed while it followed.
+	Elected <-chan struct{}
+
 	// ProxyReplicas is the number of proxy pods of each Gateway.
 	ProxyReplicas int32
 	// ProxyResources and ProxyNodeSelector go on every proxy pod.
@@ -76,18 +87,33 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	all := handler.EnqueueRequestsFromMapFunc(func(context.Context, client.Object) []reconcile.Request {
 		return []reconcile.Request{everything}
 	})
-	b := ctrl.NewControllerManagedBy(mgr).Named("gateway")
+	// Not only on the leader: followers keep their xDS cache current.
+	b := ctrl.NewControllerManagedBy(mgr).Named("gateway").
+		WithOptions(crcontroller.Options{NeedLeaderElection: ptr(false)})
 	for _, obj := range r.Kinds.watched() {
 		b = b.Watches(obj, all)
 	}
+	if r.Elected != nil {
+		elected := make(chan event.GenericEvent, 1)
+		go func() {
+			<-r.Elected
+			elected <- event.GenericEvent{Object: &gwv1.GatewayClass{}}
+		}()
+		b = b.WatchesRawSource(source.Channel(elected, all))
+	}
 	return b.Complete(r)
 }
+
+// leading is whether this replica writes to the cluster.
+func (r *Reconciler) leading() bool { return r.Leading == nil || r.Leading() }
 
 // Reconcile compiles every Gateway of our classes, serves the result,
 // provisions proxies and writes status.
 func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconcile.Result, error) {
 	requeue := false
-	classes, err := r.acceptClasses(ctx, &requeue)
+	// Decided once, so one pass either writes everything or nothing.
+	lead := r.leading()
+	classes, err := r.acceptClasses(ctx, lead, &requeue)
 	if err != nil {
 		return reconcile.Result{}, err
 	}
@@ -217,6 +243,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 			if err := Publish(r.Cache, gw.Namespace+"/"+gw.Name, compile.Output{}, nil); err != nil {
 				errs = append(errs, err)
 			}
+			if !lead {
+				continue
+			}
 			status := *gw.Status.DeepCopy()
 			rejectGateway(&status, gw, reason, msg)
 			if !equality.Semantic.DeepEqual(status, gw.Status) {
@@ -254,6 +283,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 			policyStatus[k] = append(policyStatus[k], policyAncestor{gateway: gw, conditions: v})
 		}
 
+		if !lead {
+			continue
+		}
 		var dep *appsv1.Deployment
 		var svc *corev1.Service
 		if len(out.Listeners) > 0 {
@@ -283,6 +315,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 
 	if r.Published != nil {
 		r.published.Do(func() { close(r.Published) })
+	}
+	if !lead {
+		return reconcile.Result{}, errors.Join(errs...)
 	}
 
 	for i := range listenerSets.Items {
@@ -390,7 +425,7 @@ func retryable(err error, requeue *bool) error {
 }
 
 // acceptClasses marks our GatewayClasses Accepted and returns their names.
-func (r *Reconciler) acceptClasses(ctx context.Context, requeue *bool) (map[string]bool, error) {
+func (r *Reconciler) acceptClasses(ctx context.Context, write bool, requeue *bool) (map[string]bool, error) {
 	var list gwv1.GatewayClassList
 	if err := r.List(ctx, &list); err != nil {
 		return nil, err
@@ -405,7 +440,7 @@ func (r *Reconciler) acceptClasses(ctx context.Context, requeue *bool) (map[stri
 		st := *gc.Status.DeepCopy()
 		setCondition(&st.Conditions, string(gwv1.GatewayClassConditionStatusAccepted), true, string(gwv1.GatewayClassReasonAccepted), "", gc.Generation)
 		setCondition(&st.Conditions, string(gwv1.GatewayClassConditionStatusSupportedVersion), true, string(gwv1.GatewayClassReasonSupportedVersion), "", gc.Generation)
-		if !equality.Semantic.DeepEqual(st, gc.Status) {
+		if write && !equality.Semantic.DeepEqual(st, gc.Status) {
 			gc.Status = st
 			if err := retryable(r.Status().Update(ctx, gc), requeue); err != nil {
 				return nil, err

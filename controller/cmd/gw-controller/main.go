@@ -71,6 +71,8 @@ type options struct {
 	xdsAudience      string
 	namespace        string
 	proxyReplicas    int
+	leaderElect      bool
+	leaderElectionID string
 }
 
 func main() {
@@ -91,6 +93,8 @@ func main() {
 	flag.StringVar(&o.backendNS, "backend-namespaces", "", "with -gateway-namespaces, more namespaces whose Services routes may send to (with a ReferenceGrant)")
 	flag.StringVar(&o.proxyCPU, "proxy-cpu", "", "CPU request and limit of proxy pods, e.g. 2; empty sets none")
 	flag.StringVar(&o.proxyMemory, "proxy-memory", "", "memory request and limit of proxy pods, e.g. 512Mi; empty sets none")
+	flag.BoolVar(&o.leaderElect, "leader-elect", true, "with several replicas, only the one holding a Lease in -namespace writes proxies and status; all serve xDS")
+	flag.StringVar(&o.leaderElectionID, "leader-election-id", "pingora-gateway-controller", "name of that Lease; differs between controllers with different -controller-name in one namespace")
 	flag.IntVar(&o.proxyReplicas, "proxy-replicas", 2, "proxy pods per Gateway")
 	flag.StringVar(&o.proxyNodes, "proxy-node-selector", "", "node selector of proxy pods, as comma-separated key=value pairs")
 	flag.Parse()
@@ -193,6 +197,9 @@ func run(o options) error {
 	if err != nil {
 		return err
 	}
+	if o.leaderElect && o.namespace == "" {
+		return fmt.Errorf("-leader-elect needs -namespace (or $POD_NAMESPACE) for its Lease")
+	}
 	xdsAuth, err := secureXDS(ctx, o, cfg, scheme)
 	if err != nil {
 		return err
@@ -202,6 +209,12 @@ func run(o options) error {
 		Scheme:  scheme,
 		Metrics: metricsserver.Options{BindAddress: o.metricsListen},
 		Cache:   kinds.CacheOptions(gatewayNS, backendNS),
+
+		LeaderElection:          o.leaderElect,
+		LeaderElectionID:        o.leaderElectionID,
+		LeaderElectionNamespace: o.namespace,
+		// A stopping leader hands over at once instead of after the lease.
+		LeaderElectionReleaseOnCancel: true,
 	})
 	if err != nil {
 		return err
@@ -221,6 +234,15 @@ func run(o options) error {
 		XDSCA:             xdsAuth.caPEM,
 		XDSAudience:       o.xdsAudience,
 		Published:         make(chan struct{}),
+		Elected:           mgr.Elected(),
+		Leading: func() bool {
+			select {
+			case <-mgr.Elected():
+				return true
+			default:
+				return false
+			}
+		},
 	}
 	if err := r.SetupWithManager(mgr); err != nil {
 		return err

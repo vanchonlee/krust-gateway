@@ -143,6 +143,7 @@ Controller flags (`gw-controller -h` lists them all; the chart sets them from it
 | `-xds-address` | `https://pingora-gateway-controller.pingora-gateway-system:18000` | How proxies reach the controller. |
 | `-gateway-namespaces`, `-backend-namespaces` | all | Limit what is watched, so RBAC can be Roles. |
 | `-proxy-replicas` | 2 | Proxy pods per Gateway. |
+| `-leader-elect`, `-leader-election-id` | true, `pingora-gateway-controller` | With several controller replicas, the holder of this Lease writes proxies and status; all serve xDS. |
 | `-proxy-cpu`, `-proxy-memory`, `-proxy-node-selector` | none | Proxy pod resources and placement. |
 | `-xds-insecure` | false | Plaintext xDS without token checks; see below. |
 

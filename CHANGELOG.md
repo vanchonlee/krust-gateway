@@ -15,6 +15,12 @@ break the contract or flags.
   accepting for `GW_DRAIN_SECONDS` (5), then gives requests in flight
   `GW_GRACE_SECONDS` (15); it used to close its listeners at once and wait
   up to 300 s. Proxy pods get terminationGracePeriodSeconds 30.
+- Controller leader election (`-leader-elect`, on by default; Lease
+  `-leader-election-id` in the controller's namespace). Every replica
+  compiles and serves xDS, so proxies may use any; only the leader writes
+  proxy objects and status, and a new leader writes what changed while it
+  followed. The chart runs 2 replicas with a PodDisruptionBudget (value
+  `replicas`) and grants the Lease and events in the release namespace.
 
 ## v0.2.0 (2026-12-04)
 

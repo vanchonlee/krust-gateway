@@ -89,6 +89,15 @@ func (c *GatewayCache) UpdateResources(gateway, typeURL string, update map[strin
 	return lc.UpdateResources(update, remove)
 }
 
+// Resources returns every resource of one type for one Gateway.
+func (c *GatewayCache) Resources(gateway, typeURL string) (map[string]types.Resource, error) {
+	lc, err := c.get(gateway, typeURL)
+	if err != nil {
+		return nil, err
+	}
+	return lc.GetResources(), nil
+}
+
 // CreateDeltaWatch implements cache.ConfigWatcher.
 func (c *GatewayCache) CreateDeltaWatch(req *cache.DeltaRequest, sub cache.Subscription, out chan cache.DeltaResponse) (func(), error) {
 	gateway, err := gatewayOf(req.GetNode())

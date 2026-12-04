@@ -1,0 +1,14 @@
+{{- if gt (int .Values.replicas) 1 }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "pingora-gateway.name" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "pingora-gateway.labels" . | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      {{- include "pingora-gateway.selectorLabels" . | nindent 6 }}
+{{- end }}

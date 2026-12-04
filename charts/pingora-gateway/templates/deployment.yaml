@@ -7,9 +7,9 @@ metadata:
   labels:
     {{- include "pingora-gateway.labels" . | nindent 4 }}
 spec:
-  # One replica: status writes and proxy provisioning are not coordinated
-  # between replicas (no leader election yet).
-  replicas: 1
+  # Every replica serves xDS; the one holding the leader Lease writes
+  # proxies and status.
+  replicas: {{ .Values.replicas }}
   selector:
     matchLabels:
       {{- include "pingora-gateway.selectorLabels" . | nindent 6 }}

@@ -4,6 +4,11 @@ image:
   tag: ""
   pullPolicy: IfNotPresent
 
+# Controller replicas. All serve xDS to proxies; one, elected through a Lease
+# in the release namespace, writes proxy objects and status. With more than
+# one, a PodDisruptionBudget keeps one running.
+replicas: 2
+
 # imagePullSecrets of the controller pod, e.g. [{name: ghcr}].
 imagePullSecrets: []
 
