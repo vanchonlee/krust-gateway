@@ -25,7 +25,7 @@ openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 
 python3 test/local/echo.py 9001 & pids+=($!)
 openssl s_server -quiet -www -accept 9443 -cert "$tmp/cert.pem" -key "$tmp/key.pem" >/dev/null 2>&1 & pids+=($!)
 bin/gw-controller -xds-listen 127.0.0.1:18000 -static "test/local/edge.yaml,$tmp/secret.yaml" 2>/tmp/gw-controller.log & pids+=($!)
-GW_NODE_ID=web/edge GW_XDS_ADDRESS=http://127.0.0.1:18000 GW_LISTEN_PORTS=8080,8443/https,8444/tls RUST_LOG=info \
+GW_NODE_ID=web/edge GW_XDS_ADDRESS=http://127.0.0.1:18000 GW_LISTEN_PORTS=8080,8443/https,8444/tls,8445/https RUST_LOG=info \
   proxy/target/debug/gw-proxy 2>/tmp/gw-proxy.log & pids+=($!)
 
 # Ready once a request goes through to the echo backend.
@@ -79,6 +79,10 @@ check "cors: origin not allowed gets no CORS headers" "absent" \
   "$(hdr -H 'origin: https://foobar.com' localhost:8080/cors | grep -q access-control && echo present || echo absent)"
 check "https: certificate for the SNI, then routing" "GET /internal/users" \
   "$(curl -s --cacert "$tmp/cert.pem" --resolve api.example.com:8443:127.0.0.1 https://api.example.com:8443/v1/users)"
+check "client certificate: signed by the listener's CA, request served" "GET /internal/users" \
+  "$(curl -s --cacert "$tmp/cert.pem" --cert "$tmp/cert.pem" --key "$tmp/key.pem" --resolve api.example.com:8445:127.0.0.1 https://api.example.com:8445/v1/users)"
+check "client certificate: none, handshake refused" "000" \
+  "$(curl -s -o /dev/null -w '%{http_code}' --cacert "$tmp/cert.pem" --resolve api.example.com:8445:127.0.0.1 https://api.example.com:8445/v1)"
 check "tls passthrough: the backend's own TLS answers" "s_server" \
   "$(curl -s --cacert "$tmp/cert.pem" --resolve api.example.com:8444:127.0.0.1 https://api.example.com:8444/)"
 check "tls passthrough: SNI without a route is closed" "000" \

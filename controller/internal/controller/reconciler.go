@@ -103,9 +103,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 	var secrets corev1.SecretList
 	var policies gwv1.BackendTLSPolicyList
 	var configMaps corev1.ConfigMapList
-	lists := []client.ObjectList{&gateways, &routes, &services, &namespaces, &slices, &secrets}
+	lists := []client.ObjectList{&gateways, &routes, &services, &namespaces, &slices, &secrets, &configMaps}
 	if r.Kinds.BackendTLSPolicy {
-		lists = append(lists, &policies, &configMaps)
+		lists = append(lists, &policies)
 	}
 	if r.Kinds.GRPCRoute {
 		lists = append(lists, &grpcRoutes)

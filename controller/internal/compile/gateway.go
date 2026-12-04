@@ -32,7 +32,8 @@ type Input struct {
 	ReferenceGrants []*gwv1.ReferenceGrant
 	// Secrets holds the Secrets listeners may reference as certificates.
 	Secrets map[types.NamespacedName]*corev1.Secret
-	// BackendTLSPolicies and the ConfigMaps holding their CA bundles.
+	// BackendTLSPolicies, and the ConfigMaps holding their CA bundles and
+	// those of Gateway client certificate validation.
 	BackendTLSPolicies []*gwv1.BackendTLSPolicy
 	ConfigMaps         map[types.NamespacedName]*corev1.ConfigMap
 }
@@ -45,6 +46,9 @@ type Output struct {
 	TLSRouteTables  []*gwv1alpha1.TlsRouteTable
 	Backends        []*gwv1alpha1.Backend
 	Certs           []*gwv1alpha1.Cert
+	// InsecureFrontend is true when some HTTPS port accepts clients without
+	// a valid certificate (the InsecureFrontendValidationMode condition).
+	InsecureFrontend bool
 
 	// ListenerStatuses has one entry per Gateway listener, in spec order.
 	ListenerStatuses []ListenerStatus
@@ -157,10 +161,11 @@ func Compile(in Input) Output {
 	gw := in.Gateway
 	grants := NewGrants(in.ReferenceGrants)
 	sets, notAllowed := attachedListenerSets(gw, in.ListenerSets, in.NamespaceLabels)
-	lres := Listeners(gw, sets, grants, in.Secrets)
+	lres := listeners(gw, sets, grants, in.Secrets, in.ConfigMaps)
 	out := Output{
 		Listeners:           lres.Listeners,
 		Certs:               lres.Certs,
+		InsecureFrontend:    lres.InsecureFrontend,
 		ListenerStatuses:    lres.Statuses,
 		ListenerSetStatuses: map[types.NamespacedName]ListenerSetStatus{},
 		HTTPRouteStatuses:   map[types.NamespacedName][]ParentStatus{},

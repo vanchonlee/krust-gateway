@@ -48,8 +48,8 @@ conflicts, SAN validation, gRPC over backend TLS, status).
 | GatewayInfrastructure | ⬜ | — | — | Labels and annotations on generated objects. |
 | ListenerSet | ✅ | — | — | Merged into `Listener`s by the controller when the Gateway's allowedListeners selects it. Precedence: the Gateway's listeners, then ListenerSets oldest first, then by namespace/name; a listener that conflicts with one of higher precedence is left out alone (Accepted and Programmed False with the conflict reason). Routes attach through a ListenerSet parentRef only to its listeners (sectionName, port), a Gateway parentRef only to the Gateway's; allowedRoutes `Same` and certificateRef ReferenceGrants are those of the ListenerSet's namespace and kind. ListenerSet status and the Gateway's attachedListenerSets. |
 | GatewayListenerFilters | ⬜ | ✅ `HttpRouteTable.listener_filters` | ⬜ | |
-| GatewayFrontendClientCertificateValidation | ⬜ | ✅ `Listener.client_validation` | ⬜ | BoringSSL verify callback per port. |
-| …InsecureFallback | ⬜ | ✅ `ClientValidationMode` | ⬜ | |
+| GatewayFrontendClientCertificateValidation | ✅ | ✅ `Listener.client_validation` | ✅ | `spec.tls.frontend`, per port or default, on HTTPS listeners (the Gateway's and its ListenerSets'). CA bundles from core ConfigMaps (`ca.crt`), another namespace with a ReferenceGrant; invalid references set ResolvedRefs False (InvalidCACertificateRef, InvalidCACertificateKind, RefNotPermitted), and with none valid the listener is not accepted (NoValidCACertificate). The proxy asks for and verifies the client certificate in the handshake. |
+| …InsecureFallback | ✅ | ✅ `ClientValidationMode` | ✅ | A certificate is asked for but the handshake succeeds without a valid one; the Gateway gets InsecureFrontendValidationMode True. |
 | ClusterTrustBundle | ⬜ | — | — | Controller reads it into `ca_bundle_pem`. |
 | ReferenceGrant | ✅ | — | — | Gateway and ListenerSet listener certificateRefs and HTTPRoute backendRefs, mirror and ExternalAuth refs. |
 

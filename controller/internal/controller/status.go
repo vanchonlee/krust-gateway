@@ -125,6 +125,12 @@ func gatewayStatus(gw *gwv1.Gateway, out compile.Output, dep *appsv1.Deployment,
 	} else {
 		setCondition(&st.Conditions, string(gwv1.GatewayConditionProgrammed), false, string(gwv1.GatewayReasonPending), "waiting for the proxy", gen)
 	}
+	if out.InsecureFrontend {
+		setCondition(&st.Conditions, string(gwv1.GatewayConditionInsecureFrontendValidationMode), true,
+			string(gwv1.GatewayReasonConfigurationChanged), "a port accepts clients without a valid certificate (AllowInsecureFallback)", gen)
+	} else {
+		meta.RemoveStatusCondition(&st.Conditions, string(gwv1.GatewayConditionInsecureFrontendValidationMode))
+	}
 
 	st.AttachedListenerSets = nil
 	if listenerSets {

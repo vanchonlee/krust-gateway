@@ -26,7 +26,7 @@ type Kinds struct {
 	// ListenerSet also brings status.attachedListenerSets on Gateways,
 	// which older Gateway CRDs do not have.
 	ListenerSet bool
-	// BackendTLSPolicy also brings a watch on ConfigMaps, its CA bundles.
+	// BackendTLSPolicy: its CA bundles are in ConfigMaps, always watched.
 	BackendTLSPolicy bool
 	// ReferenceGrant is "v1", "v1beta1", or "" when not served. Without
 	// it, every cross-namespace reference is refused.
@@ -99,9 +99,11 @@ func (k Kinds) watched() []client.Object {
 		objs = append(objs, rg)
 	}
 	if k.BackendTLSPolicy {
-		objs = append(objs, &gwv1.BackendTLSPolicy{}, &corev1.ConfigMap{})
+		objs = append(objs, &gwv1.BackendTLSPolicy{})
 	}
-	return append(objs, &corev1.Service{}, &corev1.Namespace{}, &discoveryv1.EndpointSlice{}, &appsv1.Deployment{}, &corev1.Secret{},
+	// ConfigMaps hold the CA bundles of BackendTLSPolicies and of Gateway
+	// client certificate validation.
+	return append(objs, &corev1.ConfigMap{}, &corev1.Service{}, &corev1.Namespace{}, &discoveryv1.EndpointSlice{}, &appsv1.Deployment{}, &corev1.Secret{},
 		&corev1.ServiceAccount{})
 }
 

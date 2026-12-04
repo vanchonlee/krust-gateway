@@ -14,7 +14,8 @@ rules:
 - apiGroups: [""]
   resources: [namespaces]
   verbs: [get, list, watch]
-# CA bundles of BackendTLSPolicies.
+# CA bundles of BackendTLSPolicies and of Gateway client certificate
+# validation.
 - apiGroups: [""]
   resources: [configmaps]
   verbs: [get, list, watch]

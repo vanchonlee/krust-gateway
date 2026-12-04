@@ -33,6 +33,9 @@ type ListenerResult struct {
 	ListenerSets []ListenerSetStatus
 	// Certs has the certificates the served listeners use, sorted by name.
 	Certs []*gwv1alpha1.Cert
+	// InsecureFrontend is true when some port accepts clients without a
+	// valid certificate (frontend validation mode AllowInsecureFallback).
+	InsecureFrontend bool
 
 	// merged is every listener of the Gateway and of the merged
 	// ListenerSets, in precedence order.
@@ -95,6 +98,8 @@ type candidate struct {
 	protocol gwv1alpha1.Protocol
 	hostname string
 	certs    []string
+	// validation is the client certificate validation of an HTTPS listener.
+	validation *gwv1alpha1.ClientValidation
 }
 
 // Listeners compiles the listeners of a Gateway and of the ListenerSets
@@ -112,9 +117,20 @@ type candidate struct {
 // Certificate references to another namespace than the listener's own need
 // a ReferenceGrant from its parent's kind, and must name a Secret holding a
 // valid PEM certificate and key.
+//
+// Listeners reads no ConfigMap, so a Gateway with client certificate
+// validation gets its HTTPS listeners refused; Compile passes them.
 func Listeners(gw *gwv1.Gateway, sets []*gwv1.ListenerSet, grants Grants,
 	secrets map[types.NamespacedName]*corev1.Secret) ListenerResult {
-	m := &merger{grants: grants, secrets: secrets, certs: map[string]*gwv1alpha1.Cert{}}
+	return listeners(gw, sets, grants, secrets, nil)
+}
+
+// listeners is Listeners with the ConfigMaps holding client CA bundles
+// (Gateway spec.tls.frontend), which apply to HTTPS listeners by port.
+func listeners(gw *gwv1.Gateway, sets []*gwv1.ListenerSet, grants Grants,
+	secrets map[types.NamespacedName]*corev1.Secret, configMaps map[types.NamespacedName]*corev1.ConfigMap) ListenerResult {
+	m := &merger{grants: grants, secrets: secrets, certs: map[string]*gwv1alpha1.Cert{},
+		frontend: newFrontendTLS(gw, grants, configMaps)}
 	res := ListenerResult{
 		Statuses:     make([]ListenerStatus, len(gw.Spec.Listeners)),
 		ListenerSets: make([]ListenerSetStatus, len(sets)),
@@ -135,6 +151,7 @@ func Listeners(gw *gwv1.Gateway, sets []*gwv1.ListenerSet, grants Grants,
 		m.add(parentKey{listenerSetKind, types.NamespacedName{Namespace: ls.Namespace, Name: ls.Name}}, specs, st.Listeners)
 	}
 	res.merged = m.merged
+	res.InsecureFrontend = m.frontend.insecure()
 
 	byPort := map[uint32]*gwv1alpha1.Listener{}
 	for _, c := range m.accepted {
@@ -151,6 +168,8 @@ func Listeners(gw *gwv1.Gateway, sets []*gwv1.ListenerSet, grants Grants,
 			byPort[c.port] = out
 		}
 		out.CertNames = append(out.CertNames, c.certs...)
+		// The same for every HTTPS listener on the port.
+		out.ClientValidation = c.validation
 	}
 	used := map[string]bool{}
 	for _, l := range byPort {
@@ -174,7 +193,9 @@ type merger struct {
 	grants  Grants
 	secrets map[types.NamespacedName]*corev1.Secret
 	certs   map[string]*gwv1alpha1.Cert
-	merged  []*listenerInfo
+	// frontend is the Gateway's client certificate validation.
+	frontend *frontendTLS
+	merged   []*listenerInfo
 	// accepted holds the listeners merged so far that are not in conflict.
 	accepted []candidate
 }
@@ -278,6 +299,13 @@ func (m *merger) candidate(parent parentKey, l *gwv1.Listener, st *ListenerStatu
 		for _, cert := range found {
 			m.certs[cert.Name] = cert
 			c.certs = append(c.certs, cert.Name)
+		}
+		if v := m.frontend.forPort(l.Port); v != nil {
+			st.Problems = append(st.Problems, v.problems...)
+			if v.validation == nil {
+				return candidate{}, false
+			}
+			c.validation = v.validation
 		}
 	}
 	return c, true
