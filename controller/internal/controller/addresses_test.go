@@ -98,11 +98,11 @@ func TestApplyAddresses(t *testing.T) {
 
 func TestInvalidParametersRejectTheGateway(t *testing.T) {
 	gw := withAddresses()
-	if invalidParameters(gw) != "" {
+	if _, msg := gatewayParameters(gw, nil); msg != "" {
 		t.Fatal("no parametersRef, still invalid")
 	}
 	gw.Spec.Infrastructure = &gwv1.GatewayInfrastructure{ParametersRef: &gwv1.LocalParametersReference{Group: "invalid.io", Kind: "InvalidParameters", Name: "invalid"}}
-	msg := invalidParameters(gw)
+	_, msg := gatewayParameters(gw, parameters{})
 	if msg == "" {
 		t.Fatal("parametersRef accepted")
 	}
@@ -131,7 +131,7 @@ func TestProvisionCopiesInfrastructureMetadataAndStaticAddresses(t *testing.T) {
 	}
 	r := &Reconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(gw).Build(), ProxyImage: "proxy:test"}
 	listeners := []*gwv1alpha1.Listener{{Name: "80", Port: 80, Protocol: gwv1alpha1.Protocol_PROTOCOL_HTTP}}
-	dep, svc, err := r.provision(context.Background(), gw, listeners, []string{"172.18.0.200"})
+	dep, svc, err := r.provision(context.Background(), gw, listeners, []string{"172.18.0.200"}, r.defaultSettings())
 	if err != nil {
 		t.Fatal(err)
 	}

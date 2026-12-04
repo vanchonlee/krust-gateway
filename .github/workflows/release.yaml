@@ -166,7 +166,7 @@ jobs:
             echo "# pingora-gateway $VERSION: controller in pingora-gateway-system and the GatewayClass \"pingora\"."
             echo "# Install the Gateway API CRDs first; see the README."
             helm template pingora-gateway "dist/pingora-gateway-$VERSION.tgz" \
-              --namespace pingora-gateway-system --set createNamespace=true
+              --namespace pingora-gateway-system --set createNamespace=true --include-crds
           } > dist/install.yaml
       - name: Release
         run: |

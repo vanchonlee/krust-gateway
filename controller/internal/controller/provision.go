@@ -131,8 +131,11 @@ const (
 // and on the proxy pods. Labels set by others are replaced; annotations are
 // added to the ones already there (the Deployment controller keeps its own),
 // so one removed from the Gateway stays until the object is recreated.
+//
+// settings are the controller's flags with the GatewayParameters of the
+// Gateway's class and of the Gateway applied (see proxySettings).
 func (r *Reconciler) provision(ctx context.Context, gw *gwv1.Gateway, listeners []*gwv1alpha1.Listener,
-	externalIPs []string) (*appsv1.Deployment, *corev1.Service, error) {
+	externalIPs []string, settings proxySettings) (*appsv1.Deployment, *corev1.Service, error) {
 	name := ProxyName(gw.Name)
 	selector := proxyLabels(gw)
 	labels := objectLabels(gw)
@@ -158,7 +161,7 @@ func (r *Reconciler) provision(ctx context.Context, gw *gwv1.Gateway, listeners 
 		// The selector cannot change once created, so it holds only the
 		// labels the controller always sets.
 		dep.Spec.Selector = &metav1.LabelSelector{MatchLabels: selector}
-		dep.Spec.Replicas = ptr(max(r.ProxyReplicas, 1))
+		dep.Spec.Replicas = ptr(max(settings.replicas, 1))
 		// A new pod is ready before an old one stops: a rollout never
 		// lowers the number of serving proxies.
 		dep.Spec.Strategy = appsv1.DeploymentStrategy{
@@ -212,7 +215,7 @@ func (r *Reconciler) provision(ctx context.Context, gw *gwv1.Gateway, listeners 
 				{Name: "GW_GRACE_SECONDS", Value: strconv.Itoa(proxyGraceSeconds)},
 			},
 			ReadinessProbe: probe,
-			Resources:      r.ProxyResources,
+			Resources:      settings.resources,
 			SecurityContext: &corev1.SecurityContext{
 				AllowPrivilegeEscalation: ptr(false),
 				Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
@@ -242,7 +245,10 @@ func (r *Reconciler) provision(ctx context.Context, gw *gwv1.Gateway, listeners 
 			)
 		}
 		spec.Containers = []corev1.Container{c}
-		spec.NodeSelector = r.ProxyNodeSelector
+		spec.NodeSelector = settings.nodeSelector
+		spec.Tolerations = settings.tolerations
+		spec.Affinity = settings.affinity
+		spec.PriorityClassName = settings.priorityClassName
 		spec.ImagePullSecrets = nil
 		for _, name := range r.ProxyPullSecrets {
 			spec.ImagePullSecrets = append(spec.ImagePullSecrets, corev1.LocalObjectReference{Name: name})
@@ -269,21 +275,59 @@ func (r *Reconciler) provision(ctx context.Context, gw *gwv1.Gateway, listeners 
 	svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: gw.Namespace, Name: name}}
 	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, svc, func() error {
 		svc.Labels = labels
-		svc.Annotations = withAnnotations(svc.Annotations, annotations)
+		svc.Annotations = withAnnotations(withAnnotations(svc.Annotations, annotations), settings.serviceAnnotations)
 		svc.Spec.Selector = selector
 		svc.Spec.ExternalIPs = externalIPs
+		setServiceType(&svc.Spec, settings)
+		// Node ports already given keep their numbers: a port left at 0
+		// would be given a new one on every update.
+		nodePorts := map[string]int32{}
+		for _, p := range svc.Spec.Ports {
+			nodePorts[p.Name] = p.NodePort
+		}
 		svc.Spec.Ports = nil
 		for _, l := range listeners {
 			p := int32(l.Port)
-			svc.Spec.Ports = append(svc.Spec.Ports, corev1.ServicePort{
+			port := corev1.ServicePort{
 				Name: portName(p), Port: p, TargetPort: intstr.FromInt32(p), Protocol: portProtocol(l),
-			})
+			}
+			if svc.Spec.Type != corev1.ServiceTypeClusterIP {
+				port.NodePort = nodePorts[port.Name]
+			}
+			svc.Spec.Ports = append(svc.Spec.Ports, port)
 		}
 		return controllerutil.SetControllerReference(gw, svc, r.Scheme())
 	}); err != nil {
 		return nil, nil, fmt.Errorf("service %s/%s: %w", gw.Namespace, name, err)
 	}
 	return dep, svc, nil
+}
+
+// setServiceType sets the proxy Service's type and the fields only some
+// types may carry.
+func setServiceType(spec *corev1.ServiceSpec, s proxySettings) {
+	spec.Type = s.serviceType
+	spec.ExternalTrafficPolicy = ""
+	if s.serviceType == corev1.ServiceTypeNodePort || s.serviceType == corev1.ServiceTypeLoadBalancer {
+		spec.ExternalTrafficPolicy = s.externalTrafficPolicy
+		if spec.ExternalTrafficPolicy == "" {
+			spec.ExternalTrafficPolicy = corev1.ServiceExternalTrafficPolicyCluster
+		}
+	}
+	if s.serviceType == corev1.ServiceTypeLoadBalancer {
+		// Can only be set when the Service becomes a LoadBalancer; the API
+		// server refuses a change later.
+		if spec.LoadBalancerClass == nil {
+			spec.LoadBalancerClass = s.loadBalancerClass
+		}
+	} else {
+		spec.LoadBalancerClass = nil
+		spec.AllocateLoadBalancerNodePorts = nil
+	}
+	// Only a LoadBalancer keeping client addresses has one.
+	if s.serviceType != corev1.ServiceTypeLoadBalancer || spec.ExternalTrafficPolicy != corev1.ServiceExternalTrafficPolicyLocal {
+		spec.HealthCheckNodePort = 0
+	}
 }
 
 // proxyMetricsPort is where the proxy serves Prometheus /metrics, its

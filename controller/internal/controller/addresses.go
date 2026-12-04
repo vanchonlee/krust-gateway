@@ -115,16 +115,6 @@ func applyAddresses(st *gwv1.GatewayStatus, gw *gwv1.Gateway, p addressPlan, rea
 	}
 }
 
-// invalidParameters is why a Gateway's spec.infrastructure.parametersRef is
-// refused, "" when it has none. No parameters kind is supported.
-func invalidParameters(gw *gwv1.Gateway) string {
-	if gw.Spec.Infrastructure == nil || gw.Spec.Infrastructure.ParametersRef == nil {
-		return ""
-	}
-	ref := gw.Spec.Infrastructure.ParametersRef
-	return fmt.Sprintf("parametersRef %s/%s %s: this controller takes no parameters", ref.Group, ref.Kind, ref.Name)
-}
-
 // rejectGateway marks a Gateway that is not served at all: not accepted and
 // not programmed, with no listener status or address.
 func rejectGateway(st *gwv1.GatewayStatus, gw *gwv1.Gateway, reason gwv1.GatewayConditionReason, message string) {

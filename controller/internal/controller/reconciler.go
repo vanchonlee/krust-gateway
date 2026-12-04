@@ -27,6 +27,7 @@ import (
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
 	gwv1beta1 "sigs.k8s.io/gateway-api/apis/v1beta1"
 
+	paramsv1 "github.com/vanchonlee/pingora-gateway/controller/api/v1alpha1"
 	"github.com/vanchonlee/pingora-gateway/controller/internal/compile"
 	"github.com/vanchonlee/pingora-gateway/controller/internal/xds"
 )
@@ -113,7 +114,19 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 	requeue := false
 	// Decided once, so one pass either writes everything or nothing.
 	lead := r.leading()
-	classes, err := r.acceptClasses(ctx, lead, &requeue)
+	var params parameters
+	if r.Kinds.GatewayParameters {
+		var list paramsv1.GatewayParametersList
+		if err := r.List(ctx, &list); err != nil {
+			return reconcile.Result{}, err
+		}
+		params = parameters{}
+		for i := range list.Items {
+			p := &list.Items[i]
+			params[types.NamespacedName{Namespace: p.Namespace, Name: p.Name}] = p
+		}
+	}
+	classes, err := r.acceptClasses(ctx, params, lead, &requeue)
 	if err != nil {
 		return reconcile.Result{}, err
 	}
@@ -229,17 +242,25 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 	var errs []error
 	for i := range gateways.Items {
 		gw := &gateways.Items[i]
-		if !classes[string(gw.Spec.GatewayClassName)] || !gw.DeletionTimestamp.IsZero() {
+		classParams, ok := classes[string(gw.Spec.GatewayClassName)]
+		if !ok || !gw.DeletionTimestamp.IsZero() {
 			continue
 		}
 		// A Gateway that is not accepted as a whole is not served: its
 		// proxies, if any, get an empty configuration.
 		plan := planAddresses(gw, services.Items)
-		reason, msg := gwv1.GatewayReasonInvalidParameters, invalidParameters(gw)
-		if msg == "" {
-			reason, msg = gwv1.GatewayReasonUnsupportedAddress, plan.unsupported
+		settings := r.defaultSettings()
+		settings.apply(classParams)
+		// Invalid parameters reject the Gateway, but its proxies keep their
+		// last settings and keep serving its routes: a typo in a
+		// parametersRef must not take the Gateway's traffic down.
+		gwParams, invalidParams := gatewayParameters(gw, params)
+		settings.apply(gwParams)
+		if invalidParams != "" {
+			invalidParams += "; the proxies keep their last settings and serve the routes"
 		}
-		if msg != "" {
+		if msg := plan.unsupported; msg != "" {
+			reason := gwv1.GatewayReasonUnsupportedAddress
 			if err := Publish(r.Cache, gw.Namespace+"/"+gw.Name, compile.Output{}, nil); err != nil {
 				errs = append(errs, err)
 			}
@@ -288,8 +309,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 		}
 		var dep *appsv1.Deployment
 		var svc *corev1.Service
-		if len(out.Listeners) > 0 {
-			dep, svc, err = r.provision(ctx, gw, out.Listeners, plan.static)
+		if len(out.Listeners) > 0 && invalidParams == "" {
+			dep, svc, err = r.provision(ctx, gw, out.Listeners, plan.static, settings)
 			if len(plan.static) > 0 && (apierrors.IsInvalid(err) || apierrors.IsForbidden(err)) {
 				// The API server refused the static addresses, e.g.
 				// externalIPs denied by an admission policy.
@@ -305,6 +326,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 		}
 		status := gatewayStatus(gw, out, dep, svc, r.Kinds.ListenerSet)
 		applyAddresses(&status, gw, plan, ready)
+		if invalidParams != "" {
+			rejectGateway(&status, gw, gwv1.GatewayReasonInvalidParameters, invalidParams)
+		}
 		if !equality.Semantic.DeepEqual(status, gw.Status) {
 			gw.Status = status
 			if err := retryable(r.Status().Update(ctx, gw), &requeue); err != nil {
@@ -424,21 +448,30 @@ func retryable(err error, requeue *bool) error {
 	return err
 }
 
-// acceptClasses marks our GatewayClasses Accepted and returns their names.
-func (r *Reconciler) acceptClasses(ctx context.Context, write bool, requeue *bool) (map[string]bool, error) {
+// acceptClasses marks our GatewayClasses Accepted, or not when their
+// parametersRef is invalid, and returns the accepted ones with their
+// GatewayParameters (nil without one). Gateways of a class that is not
+// accepted are not handled.
+func (r *Reconciler) acceptClasses(ctx context.Context, params parameters, write bool,
+	requeue *bool) (map[string]*paramsv1.GatewayParametersSpec, error) {
 	var list gwv1.GatewayClassList
 	if err := r.List(ctx, &list); err != nil {
 		return nil, err
 	}
-	names := map[string]bool{}
+	classes := map[string]*paramsv1.GatewayParametersSpec{}
 	for i := range list.Items {
 		gc := &list.Items[i]
 		if gc.Spec.ControllerName != r.ControllerName {
 			continue
 		}
-		names[gc.Name] = true
+		spec, invalid := classParameters(gc, params)
 		st := *gc.Status.DeepCopy()
-		setCondition(&st.Conditions, string(gwv1.GatewayClassConditionStatusAccepted), true, string(gwv1.GatewayClassReasonAccepted), "", gc.Generation)
+		if invalid == "" {
+			classes[gc.Name] = spec
+			setCondition(&st.Conditions, string(gwv1.GatewayClassConditionStatusAccepted), true, string(gwv1.GatewayClassReasonAccepted), "", gc.Generation)
+		} else {
+			setCondition(&st.Conditions, string(gwv1.GatewayClassConditionStatusAccepted), false, string(gwv1.GatewayClassReasonInvalidParameters), invalid, gc.Generation)
+		}
 		setCondition(&st.Conditions, string(gwv1.GatewayClassConditionStatusSupportedVersion), true, string(gwv1.GatewayClassReasonSupportedVersion), "", gc.Generation)
 		if write && !equality.Semantic.DeepEqual(st, gc.Status) {
 			gc.Status = st
@@ -447,5 +480,5 @@ func (r *Reconciler) acceptClasses(ctx context.Context, write bool, requeue *boo
 			}
 		}
 	}
-	return names, nil
+	return classes, nil
 }

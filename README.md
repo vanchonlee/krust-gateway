@@ -153,6 +153,48 @@ PodDisruptionBudget lets one go at a time, pods are spread over nodes and
 zones where possible, and a stopping proxy keeps accepting for 5 s after
 SIGTERM while it leaves the endpoints, then gives requests in flight 15 s.
 
+### Per Gateway: GatewayParameters
+
+The flags above apply to every Gateway. A `GatewayParameters`
+(`gateway.krust.io/v1alpha1`, CRD in the chart) changes them for the
+Gateways of a GatewayClass (`spec.parametersRef`, with its namespace) or for
+one Gateway (`spec.infrastructure.parametersRef`, same namespace). A
+Gateway's parameters override its class's field by field.
+
+```yaml
+apiVersion: gateway.krust.io/v1alpha1
+kind: GatewayParameters
+metadata: {name: public-edge, namespace: web}
+spec:
+  replicas: 3
+  resources:
+    requests: {cpu: 500m, memory: 256Mi}
+    limits: {memory: 1Gi}
+  nodeSelector: {pool: edge}
+  tolerations: [{key: edge, operator: Exists}]
+  priorityClassName: system-cluster-critical
+  service:
+    type: LoadBalancer            # ClusterIP (default), NodePort, LoadBalancer
+    externalTrafficPolicy: Local  # keeps client addresses
+    annotations: {service.beta.kubernetes.io/aws-load-balancer-type: nlb}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata: {name: public, namespace: web}
+spec:
+  gatewayClassName: pingora
+  infrastructure:
+    parametersRef: {group: gateway.krust.io, kind: GatewayParameters, name: public-edge}
+  listeners: [{name: http, port: 80, protocol: HTTP}]
+```
+
+A reference to anything else, or to a GatewayParameters that does not
+exist, sets Accepted False (InvalidParameters) on the Gateway, or on the
+GatewayClass, whose Gateways are then not handled. A Gateway with invalid
+parameters keeps being served with its proxies' last settings, so a typo
+does not take its traffic down. Helm installs the CRD with the chart but
+does not upgrade it: apply `charts/pingora-gateway/crds` after an upgrade.
+
 The proxy is configured by the controller through `GW_*` environment
 variables, documented at the top of `proxy/crates/gw-proxy/src/main.rs`.
 

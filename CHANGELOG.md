@@ -21,6 +21,12 @@ break the contract or flags.
   proxy objects and status, and a new leader writes what changed while it
   followed. The chart runs 2 replicas with a PodDisruptionBudget (value
   `replicas`) and grants the Lease and events in the release namespace.
+- GatewayParameters (`gateway.krust.io/v1alpha1`, CRD in the chart): proxy
+  replicas, resources, node selector, tolerations, affinity, priority class
+  and Service (type, annotations, externalTrafficPolicy,
+  loadBalancerClass), referenced from a GatewayClass or a Gateway. Node
+  ports, once given, are kept. An invalid reference is InvalidParameters;
+  such a Gateway keeps being served. `install.yaml` now includes the CRD.
 
 ## v0.2.0 (2026-12-04)
 

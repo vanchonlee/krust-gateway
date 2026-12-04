@@ -13,6 +13,10 @@ rules:
   resources: [gatewayclasses/status, gateways/status, listenersets/status, httproutes/status, grpcroutes/status, tlsroutes/status,
     tcproutes/status, udproutes/status, backendtlspolicies/status]
   verbs: [get, update, patch]
+# Proxy settings referenced by GatewayClasses and Gateways.
+- apiGroups: [gateway.krust.io]
+  resources: [gatewayparameters]
+  verbs: [get, list, watch]
 - apiGroups: [""]
   resources: [namespaces]
   verbs: [get, list, watch]

@@ -36,6 +36,7 @@ import (
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
 	gwv1beta1 "sigs.k8s.io/gateway-api/apis/v1beta1"
 
+	paramsv1 "github.com/vanchonlee/pingora-gateway/controller/api/v1alpha1"
 	"github.com/vanchonlee/pingora-gateway/controller/internal/controller"
 	"github.com/vanchonlee/pingora-gateway/controller/internal/xds"
 	"github.com/vanchonlee/pingora-gateway/controller/internal/xdsauth"
@@ -168,6 +169,9 @@ func run(o options) error {
 		return err
 	}
 	if err := gwv1beta1.Install(scheme); err != nil {
+		return err
+	}
+	if err := paramsv1.AddToScheme(scheme); err != nil {
 		return err
 	}
 	// controller-runtime logs through slog too; without a logger it prints a

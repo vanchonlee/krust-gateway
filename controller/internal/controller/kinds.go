@@ -13,6 +13,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
 	gwv1beta1 "sigs.k8s.io/gateway-api/apis/v1beta1"
+
+	paramsv1 "github.com/vanchonlee/pingora-gateway/controller/api/v1alpha1"
 )
 
 // Kinds says which Gateway API kinds the cluster serves, and in which
@@ -33,6 +35,9 @@ type Kinds struct {
 	// ReferenceGrant is "v1", "v1beta1", or "" when not served. Without
 	// it, every cross-namespace reference is refused.
 	ReferenceGrant string
+	// GatewayParameters is this controller's own CRD (gateway.krust.io);
+	// without it a parametersRef to it is refused.
+	GatewayParameters bool
 }
 
 // Required kinds; the controller cannot work without them.
@@ -83,6 +88,16 @@ func DetectKinds(d discovery.DiscoveryInterface) (Kinds, error) {
 			k.ReferenceGrant = "v1beta1"
 		}
 	}
+	params, err := d.ServerResourcesForGroupVersion(paramsv1.GroupVersion.String())
+	switch {
+	case apierrors.IsNotFound(err):
+	case err != nil:
+		return Kinds{}, fmt.Errorf("discovering %s: %w", paramsv1.GroupVersion, err)
+	default:
+		for _, r := range params.APIResources {
+			k.GatewayParameters = k.GatewayParameters || r.Name == "gatewayparameters"
+		}
+	}
 	return k, nil
 }
 
@@ -110,6 +125,9 @@ func (k Kinds) watched() []client.Object {
 	}
 	if k.BackendTLSPolicy {
 		objs = append(objs, &gwv1.BackendTLSPolicy{})
+	}
+	if k.GatewayParameters {
+		objs = append(objs, &paramsv1.GatewayParameters{})
 	}
 	// ConfigMaps hold the CA bundles of BackendTLSPolicies and of Gateway
 	// client certificate validation.

@@ -38,7 +38,7 @@ func provisioned(t *testing.T, ca []byte) (*corev1.ServiceAccount, *appsv1.Deplo
 		ProxyReplicas:    2,
 	}
 	listeners := []*gwv1alpha1.Listener{{Name: "http", Port: 80, Protocol: gwv1alpha1.Protocol_PROTOCOL_HTTP}}
-	dep, _, err := r.provision(context.Background(), gw, listeners, nil)
+	dep, _, err := r.provision(context.Background(), gw, listeners, nil, r.defaultSettings())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +162,7 @@ func TestEachGatewayGetsAPodDisruptionBudget(t *testing.T) {
 	gw := &gwv1.Gateway{ObjectMeta: metav1.ObjectMeta{Namespace: "web", Name: "edge", UID: "uid-1"}}
 	r := &Reconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(gw).Build(), ProxyImage: "proxy:test"}
 	listeners := []*gwv1alpha1.Listener{{Name: "http", Port: 80, Protocol: gwv1alpha1.Protocol_PROTOCOL_HTTP}}
-	dep, _, err := r.provision(context.Background(), gw, listeners, nil)
+	dep, _, err := r.provision(context.Background(), gw, listeners, nil, r.defaultSettings())
 	if err != nil {
 		t.Fatal(err)
 	}
