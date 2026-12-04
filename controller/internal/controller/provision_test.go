@@ -29,9 +29,11 @@ func provisioned(t *testing.T, ca []byte) (*corev1.ServiceAccount, *appsv1.Deplo
 	r := &Reconciler{
 		Client:      fake.NewClientBuilder().WithScheme(scheme).WithObjects(gw).Build(),
 		ProxyImage:  "proxy:test",
-		XDSAddress:  "https://gw-controller.gw-system:18000",
+		XDSAddress:  "https://pingora-gateway-controller.pingora-gateway-system:18000",
 		XDSCA:       ca,
 		XDSAudience: "gw-xds",
+
+		ProxyPullSecrets: []string{"ghcr"},
 	}
 	listeners := []*gwv1alpha1.Listener{{Name: "http", Port: 80, Protocol: gwv1alpha1.Protocol_PROTOCOL_HTTP}}
 	dep, _, err := r.provision(context.Background(), gw, listeners)
@@ -66,6 +68,9 @@ func TestProxyRunsAsItsGatewayServiceAccountWithAnXDSToken(t *testing.T) {
 	if spec.ServiceAccountName != ProxyName("edge") {
 		t.Errorf("serviceAccountName %q", spec.ServiceAccountName)
 	}
+	if len(spec.ImagePullSecrets) != 1 || spec.ImagePullSecrets[0].Name != "ghcr" {
+		t.Errorf("imagePullSecrets %v", spec.ImagePullSecrets)
+	}
 	if spec.AutomountServiceAccountToken == nil || *spec.AutomountServiceAccountToken {
 		t.Error("the proxy must not get an API token")
 	}
@@ -86,7 +91,7 @@ func TestProxyRunsAsItsGatewayServiceAccountWithAnXDSToken(t *testing.T) {
 	if v, _ := env(c, "GW_XDS_CA"); v != "CA PEM" {
 		t.Errorf("GW_XDS_CA %q", v)
 	}
-	if v, _ := env(c, "GW_XDS_ADDRESS"); v != "https://gw-controller.gw-system:18000" {
+	if v, _ := env(c, "GW_XDS_ADDRESS"); v != "https://pingora-gateway-controller.pingora-gateway-system:18000" {
 		t.Errorf("GW_XDS_ADDRESS %q", v)
 	}
 }

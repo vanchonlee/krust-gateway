@@ -165,7 +165,7 @@ impl<T> Router<T> {
             }
         }
         for hosts in ports.values_mut() {
-            hosts.wildcards.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+            hosts.wildcards.sort_by_key(|w| std::cmp::Reverse(w.0.len()));
         }
         Ok(Router { ports })
     }

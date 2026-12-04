@@ -1,0 +1,19 @@
+# Proxies reach the xDS server through this Service; its DNS name is the
+# host of -xds-address and of the xDS server certificate.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "pingora-gateway.name" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "pingora-gateway.labels" . | nindent 4 }}
+spec:
+  selector:
+    {{- include "pingora-gateway.selectorLabels" . | nindent 4 }}
+  ports:
+  - name: xds
+    port: 18000
+    targetPort: xds
+  - name: metrics
+    port: {{ .Values.metrics.port }}
+    targetPort: metrics

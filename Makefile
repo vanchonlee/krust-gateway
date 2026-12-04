@@ -36,15 +36,18 @@ build:
 e2e-local: build
 	test/local/run.sh
 
-# Container images for one platform, tagged $(IMAGE_PREFIX)pingora-gw-controller:$(TAG)
-# and $(IMAGE_PREFIX)pingora-gw-proxy:$(TAG). Nothing is pushed. For GKE nodes:
-#   make images PLATFORM=linux/amd64 IMAGE_PREFIX=<registry>/ TAG=<tag>
+# Container images for one platform, tagged $(IMAGE_PREFIX)pingora-gateway-controller:$(TAG)
+# and $(IMAGE_PREFIX)pingora-gateway-proxy:$(TAG). Nothing is pushed; releases
+# are built by .github/workflows/release.yaml. For amd64 nodes:
+#   make images PLATFORM=linux/amd64
 PLATFORM ?= linux/$(shell go env GOARCH)
 IMAGE_PREFIX ?=
 TAG ?= dev
+VERSION ?= dev
+ARCH = $(lastword $(subst /, ,$(PLATFORM)))
 images:
-	CGO_ENABLED=0 GOOS=linux GOARCH=$(lastword $(subst /, ,$(PLATFORM))) \
-	  go -C controller build -o $(BIN)/linux/gw-controller ./cmd/gw-controller
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(ARCH) go -C controller build -trimpath \
+	  -ldflags "-s -w -X main.version=$(VERSION)" -o $(BIN)/linux/$(ARCH)/gw-controller ./cmd/gw-controller
 	cd proxy && cargo vendor --locked --versioned-dirs vendor >/dev/null
-	docker build --platform $(PLATFORM) -f build/controller.Dockerfile -t $(IMAGE_PREFIX)pingora-gw-controller:$(TAG) .
-	docker build --platform $(PLATFORM) -f build/proxy.Dockerfile -t $(IMAGE_PREFIX)pingora-gw-proxy:$(TAG) .
+	docker build --platform $(PLATFORM) -f build/controller.Dockerfile -t $(IMAGE_PREFIX)pingora-gateway-controller:$(TAG) .
+	docker build --platform $(PLATFORM) -f build/proxy.Dockerfile -t $(IMAGE_PREFIX)pingora-gateway-proxy:$(TAG) .

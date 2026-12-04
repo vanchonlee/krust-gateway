@@ -25,8 +25,15 @@ make e2e-local   # controller, proxy and an echo backend on this machine
 ```
 
 Changes that affect routing or status should also pass
-`test/conformance/run.sh` (needs Docker and kind). CI runs everything above
+`test/conformance/run.sh` (needs Docker, kind and Helm). CI runs everything above
 except the conformance suite.
+
+## Releases
+
+Pushing a tag `vX.Y.Z` runs `.github/workflows/release.yaml`: images,
+chart, `install.yaml`, the GitHub Release (notes from this version's section
+of [CHANGELOG.md](CHANGELOG.md)), then an install of the published chart on
+kind. Tag `vX.Y.Z-rc.N` first to try it as a prerelease.
 
 ## Guidelines
 

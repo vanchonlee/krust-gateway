@@ -4,6 +4,23 @@ All notable changes are listed here. The project follows
 [Semantic Versioning](https://semver.org/); before 1.0, minor versions may
 break the contract or flags.
 
+## v0.1.1 (2026-12-04)
+
+Installable without building anything.
+
+- Releases publish the controller and proxy images for linux/amd64 and
+  linux/arm64 to GHCR, the Helm chart `oci://ghcr.io/vanchonlee/charts/pingora-gateway`,
+  and `install.yaml` on the GitHub Release.
+- The controller and its resources are named `pingora-gateway-controller`,
+  in `pingora-gateway-system` by default (was `gw-controller` in
+  `gw-system`), so `-xds-address` defaults to
+  `https://pingora-gateway-controller.pingora-gateway-system:18000`.
+- `-proxy-image` defaults to the proxy image of the same release;
+  `-proxy-image-pull-secrets` sets imagePullSecrets on proxy pods;
+  `-version` prints the version.
+- `deploy/kind/controller.yaml` is replaced by the chart, which
+  `test/conformance/run.sh` now installs.
+
 ## v0.1.0 (2026-12-04)
 
 First public release.

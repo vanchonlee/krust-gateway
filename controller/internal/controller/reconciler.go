@@ -37,13 +37,16 @@ type Reconciler struct {
 	ControllerName gwv1.GatewayController
 	ProxyImage     string
 	// XDSAddress is how proxies reach this controller, e.g.
-	// "http://gw-controller.gw-system:18000".
+	// "http://pingora-gateway-controller.pingora-gateway-system:18000".
 	XDSAddress string
 	// Kinds are the Gateway API kinds the cluster serves (DetectKinds).
 	Kinds Kinds
 	// ProxyResources and ProxyNodeSelector go on every proxy pod.
 	ProxyResources    corev1.ResourceRequirements
 	ProxyNodeSelector map[string]string
+	// ProxyPullSecrets name the imagePullSecrets of proxy pods, which must
+	// exist in each Gateway's namespace.
+	ProxyPullSecrets []string
 	// XDSCA is the PEM certificate the xDS server's certificate chains to,
 	// and XDSAudience the audience of the token proxies present. With XDSCA
 	// nil, proxies get neither and reach the xDS server in plaintext.

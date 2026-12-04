@@ -41,22 +41,35 @@ import (
 	"github.com/vanchonlee/pingora-gateway/controller/internal/xdsauth"
 )
 
+// version is set at build time (-ldflags "-X main.version=0.1.1"); "dev"
+// for local builds.
+var version = "dev"
+
+// defaultProxyImage is the proxy image released with this controller.
+func defaultProxyImage() string {
+	if version == "dev" {
+		return "pingora-gateway-proxy:dev"
+	}
+	return "ghcr.io/vanchonlee/pingora-gateway-proxy:" + version
+}
+
 type options struct {
-	xdsListen      string
-	metricsListen  string
-	static         string
-	controllerName string
-	proxyImage     string
-	xdsAddress     string
-	gatewayNS      string
-	backendNS      string
-	proxyCPU       string
-	proxyMemory    string
-	proxyNodes     string
-	xdsInsecure    bool
-	xdsCASecret    string
-	xdsAudience    string
-	namespace      string
+	xdsListen        string
+	metricsListen    string
+	static           string
+	controllerName   string
+	proxyImage       string
+	proxyPullSecrets string
+	xdsAddress       string
+	gatewayNS        string
+	backendNS        string
+	proxyCPU         string
+	proxyMemory      string
+	proxyNodes       string
+	xdsInsecure      bool
+	xdsCASecret      string
+	xdsAudience      string
+	namespace        string
 }
 
 func main() {
@@ -65,8 +78,10 @@ func main() {
 	flag.StringVar(&o.metricsListen, "metrics-listen", ":8080", "address serving Prometheus /metrics (reconciles, errors, work queue); 0 turns it off")
 	flag.StringVar(&o.static, "static", "", "comma-separated YAML files to serve instead of watching a cluster")
 	flag.StringVar(&o.controllerName, "controller-name", "github.com/vanchonlee/pingora-gateway", "spec.controllerName of the GatewayClasses this controller owns")
-	flag.StringVar(&o.proxyImage, "proxy-image", "pingora-gw-proxy:dev", "image of the proxy Deployments")
-	flag.StringVar(&o.xdsAddress, "xds-address", "https://gw-controller.gw-system:18000", "address proxies use to reach this controller; https unless -xds-insecure")
+	flag.StringVar(&o.proxyImage, "proxy-image", defaultProxyImage(), "image of the proxy Deployments")
+	flag.StringVar(&o.proxyPullSecrets, "proxy-image-pull-secrets", "", "comma-separated imagePullSecrets of proxy pods; each Secret must exist in every Gateway namespace")
+	showVersion := flag.Bool("version", false, "print the version and exit")
+	flag.StringVar(&o.xdsAddress, "xds-address", "https://pingora-gateway-controller.pingora-gateway-system:18000", "address proxies use to reach this controller; https unless -xds-insecure")
 	flag.BoolVar(&o.xdsInsecure, "xds-insecure", false, "serve xDS in plaintext without checking proxy tokens; anyone who reaches the xDS port can read every Gateway's configuration, private keys included")
 	flag.StringVar(&o.xdsCASecret, "xds-ca-secret", "gw-xds-ca", "Secret in -namespace holding the CA of the xDS server certificate; created when missing")
 	flag.StringVar(&o.xdsAudience, "xds-audience", "gw-xds", "audience of the ServiceAccount tokens proxies present to the xDS server")
@@ -77,6 +92,11 @@ func main() {
 	flag.StringVar(&o.proxyMemory, "proxy-memory", "", "memory request and limit of proxy pods, e.g. 512Mi; empty sets none")
 	flag.StringVar(&o.proxyNodes, "proxy-node-selector", "", "node selector of proxy pods, as comma-separated key=value pairs")
 	flag.Parse()
+	if *showVersion {
+		fmt.Println(version)
+		return
+	}
+	slog.Info("gw-controller", "version", version)
 
 	if err := run(o); err != nil {
 		slog.Error("gw-controller stopped", "err", err)
@@ -193,6 +213,7 @@ func run(o options) error {
 
 		ProxyResources:    resources,
 		ProxyNodeSelector: nodeSelector,
+		ProxyPullSecrets:  splitList(o.proxyPullSecrets),
 		XDSCA:             xdsAuth.caPEM,
 		XDSAudience:       o.xdsAudience,
 		Published:         make(chan struct{}),

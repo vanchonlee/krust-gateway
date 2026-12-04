@@ -1,0 +1,71 @@
+# Controller image. tag defaults to the chart's appVersion.
+image:
+  repository: ghcr.io/vanchonlee/pingora-gateway-controller
+  tag: ""
+  pullPolicy: IfNotPresent
+
+# imagePullSecrets of the controller pod, e.g. [{name: ghcr}].
+imagePullSecrets: []
+
+# Renders a Namespace for the release namespace. Off for `helm install
+# --create-namespace`; the release workflow turns it on for install.yaml.
+createNamespace: false
+
+# spec.controllerName of the GatewayClasses this controller owns.
+controllerName: github.com/vanchonlee/pingora-gateway
+
+gatewayClass:
+  # Creates a GatewayClass pointing at this controller.
+  create: true
+  name: pingora
+
+# Proxies: one Deployment and Service per Gateway, created by the controller
+# in the Gateway's namespace.
+proxy:
+  image:
+    repository: ghcr.io/vanchonlee/pingora-gateway-proxy
+    # Defaults to the chart's appVersion.
+    tag: ""
+  # Names of imagePullSecrets for proxy pods. The controller does not copy
+  # them: each Secret must exist in every namespace that has a Gateway.
+  imagePullSecrets: []
+  # CPU and memory request and limit of each proxy pod, e.g. "2" and "512Mi".
+  # The proxy sizes its in-flight limit from the memory limit.
+  cpu: ""
+  memory: ""
+  nodeSelector: {}
+
+# Limits what the controller watches. Empty means the whole cluster.
+gatewayNamespaces: []
+# With gatewayNamespaces, more namespaces routes may send to (with a
+# ReferenceGrant).
+backendNamespaces: []
+
+xds:
+  # Plaintext xDS without token checks. Anyone who reaches the xDS port can
+  # then read every Gateway's configuration, private keys included.
+  insecure: false
+  # Audience of the ServiceAccount tokens proxies present.
+  audience: gw-xds
+  # Secret in the release namespace holding the xDS CA; created by the
+  # controller when missing.
+  caSecret: gw-xds-ca
+
+# Prometheus metrics of the controller (reconciles, errors, work queue).
+metrics:
+  port: 8080
+
+# More controller flags, e.g. ["-xds-listen=:18000"].
+extraArgs: []
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+
+podAnnotations: {}
+podLabels: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+priorityClassName: ""

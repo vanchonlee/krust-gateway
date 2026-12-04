@@ -156,8 +156,8 @@ func ParseCA(certPEM, keyPEM []byte) (*CA, error) {
 }
 
 // ServerName is the name proxies check the server certificate against: the
-// host of the address they are given, e.g. "gw-controller.gw-system" for
-// "https://gw-controller.gw-system:18000".
+// host of the address they are given, e.g. "pingora-gateway-controller.pingora-gateway-system" for
+// "https://pingora-gateway-controller.pingora-gateway-system:18000".
 func ServerName(address string) (string, error) {
 	u, err := url.Parse(address)
 	if err != nil {

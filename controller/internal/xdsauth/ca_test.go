@@ -17,7 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
-var caKey = types.NamespacedName{Namespace: "gw-system", Name: "gw-xds-ca"}
+var caKey = types.NamespacedName{Namespace: "pingora-gateway-system", Name: "gw-xds-ca"}
 
 func scheme(t *testing.T) *runtime.Scheme {
 	t.Helper()
@@ -109,8 +109,8 @@ func TestRefusesABrokenCASecret(t *testing.T) {
 
 func TestServerCertificateChainsToTheCAForTheAddressHost(t *testing.T) {
 	ca := newTestCA(t)
-	name, err := ServerName("https://gw-controller.gw-system:18000")
-	if err != nil || name != "gw-controller.gw-system" {
+	name, err := ServerName("https://pingora-gateway-controller.pingora-gateway-system:18000")
+	if err != nil || name != "pingora-gateway-controller.pingora-gateway-system" {
 		t.Fatalf("server name %q, %v", name, err)
 	}
 	for _, bad := range []string{"http://gw-controller:18000", "gw-controller:18000", "https://:18000"} {

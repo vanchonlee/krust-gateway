@@ -1,16 +1,9 @@
-# Controller for a local kind cluster. Images are loaded with `kind load`,
-# never pulled. Proxies are created by the controller, one per Gateway.
-apiVersion: v1
-kind: Namespace
-metadata: {name: gw-system}
----
-apiVersion: v1
-kind: ServiceAccount
-metadata: {namespace: gw-system, name: gw-controller}
----
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
-metadata: {name: gw-controller}
+metadata:
+  name: {{ include "pingora-gateway.name" . }}
+  labels:
+    {{- include "pingora-gateway.labels" . | nindent 4 }}
 rules:
 - apiGroups: [gateway.networking.k8s.io]
   resources: [gatewayclasses, gateways, httproutes, grpcroutes, tlsroutes, referencegrants, backendtlspolicies]
@@ -50,61 +43,49 @@ rules:
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
-metadata: {name: gw-controller}
-roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: gw-controller}
-subjects: [{kind: ServiceAccount, namespace: gw-system, name: gw-controller}]
+metadata:
+  name: {{ include "pingora-gateway.name" . }}
+  labels:
+    {{- include "pingora-gateway.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "pingora-gateway.name" . }}
+subjects:
+- kind: ServiceAccount
+  namespace: {{ .Release.Namespace }}
+  name: {{ include "pingora-gateway.name" . }}
 ---
 # The CA of the xDS server certificate, created by the controller on first
 # start. RBAC cannot limit create to one name.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
-metadata: {namespace: gw-system, name: gw-controller-xds-ca}
+metadata:
+  name: {{ include "pingora-gateway.name" . }}-xds-ca
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "pingora-gateway.labels" . | nindent 4 }}
 rules:
 - apiGroups: [""]
   resources: [secrets]
   verbs: [create]
 - apiGroups: [""]
   resources: [secrets]
-  resourceNames: [gw-xds-ca]
+  resourceNames: [{{ .Values.xds.caSecret | quote }}]
   verbs: [get]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
-metadata: {namespace: gw-system, name: gw-controller-xds-ca}
-roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: gw-controller-xds-ca}
-subjects: [{kind: ServiceAccount, namespace: gw-system, name: gw-controller}]
----
-apiVersion: apps/v1
-kind: Deployment
-metadata: {namespace: gw-system, name: gw-controller}
-spec:
-  selector: {matchLabels: {app: gw-controller}}
-  template:
-    metadata: {labels: {app: gw-controller}}
-    spec:
-      serviceAccountName: gw-controller
-      containers:
-      - name: controller
-        image: pingora-gw-controller:dev
-        imagePullPolicy: Never
-        args:
-        - -controller-name=github.com/vanchonlee/pingora-gateway
-        - -proxy-image=pingora-gw-proxy:dev
-        - -xds-address=https://gw-controller.gw-system:18000
-        env:
-        - name: POD_NAMESPACE
-          valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
-        ports: [{name: xds, containerPort: 18000}]
----
-apiVersion: v1
-kind: Service
-metadata: {namespace: gw-system, name: gw-controller}
-spec:
-  selector: {app: gw-controller}
-  ports: [{name: xds, port: 18000, targetPort: xds}]
----
-apiVersion: gateway.networking.k8s.io/v1
-kind: GatewayClass
-metadata: {name: pingora}
-spec:
-  controllerName: github.com/vanchonlee/pingora-gateway
+metadata:
+  name: {{ include "pingora-gateway.name" . }}-xds-ca
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "pingora-gateway.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "pingora-gateway.name" . }}-xds-ca
+subjects:
+- kind: ServiceAccount
+  namespace: {{ .Release.Namespace }}
+  name: {{ include "pingora-gateway.name" . }}

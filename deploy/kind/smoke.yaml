@@ -1,5 +1,5 @@
-# A Gateway, an HTTPRoute and an echo backend, to check a kind deployment
-# by hand before running the conformance suite.
+# A Gateway, an HTTPRoute and an echo backend, to check an installation
+# by hand on any cluster with pingora-gateway installed.
 apiVersion: v1
 kind: Namespace
 metadata: {name: smoke}

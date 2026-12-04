@@ -14,32 +14,66 @@ applies it. It passes the upstream Gateway API v1.7.0 conformance suite for
 the `GATEWAY-HTTP`, `GATEWAY-GRPC` and `GATEWAY-TLS` profiles with the
 features it claims ([docs/conformance.md](docs/conformance.md)).
 
-**Status: early (v0.1.0).** Tested on kind, not yet run in production. The
+**Status: early (v0.1.1).** Tested on kind, not yet run in production. The
 xDS contract (`gw.v1alpha1`) and the flags may still change.
 
 This project is not affiliated with or endorsed by Cloudflare; it uses
 Pingora as a library.
 
-## Quick start on kind
+## Install
 
-Needs Docker, [kind](https://kind.sigs.k8s.io/), kubectl, Go and Rust (see
-[Build](#build)).
+Each [release](https://github.com/vanchonlee/pingora-gateway/releases)
+publishes images for linux/amd64 and linux/arm64 to GHCR, a Helm chart, and
+an `install.yaml` rendered from it. The controller runs in
+`pingora-gateway-system`; the chart also creates the GatewayClass `pingora`.
 
-```sh
-kind create cluster --name pingora-gw
-# Gateway API CRDs of the version the controller is built against
-kubectl apply --server-side -f "$(go -C controller list -m -f '{{.Dir}}' sigs.k8s.io/gateway-api)/config/crd/standard"
-make images                       # pingora-gw-controller:dev, pingora-gw-proxy:dev
-kind load docker-image --name pingora-gw pingora-gw-controller:dev pingora-gw-proxy:dev
-kubectl apply -f deploy/kind/controller.yaml   # controller in gw-system, GatewayClass "pingora"
-kubectl apply -f deploy/kind/smoke.yaml        # a Gateway, an HTTPRoute and an echo backend
-kubectl -n smoke port-forward svc/pingora-edge 8080:80 &
-curl -s localhost:8080/ | grep -i x-gateway
-```
+1. The Gateway API CRDs, if the cluster does not have them (v1.7.0 is the
+   version the controller is built and tested against):
 
-`test/conformance/run.sh` does all of this and runs the conformance suite.
-It creates or reuses the kind cluster `pingora-gw` and only ever uses
-`.kind/kubeconfig`, never your default kubeconfig.
+   ```sh
+   kubectl apply --server-side -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.7.0/standard-install.yaml
+   ```
+
+2. The controller, with Helm:
+
+   ```sh
+   helm install pingora-gateway oci://ghcr.io/vanchonlee/charts/pingora-gateway \
+     --version 0.1.1 --namespace pingora-gateway-system --create-namespace
+   ```
+
+   or without Helm:
+
+   ```sh
+   kubectl apply -f https://github.com/vanchonlee/pingora-gateway/releases/download/v0.1.1/install.yaml
+   ```
+
+3. A Gateway and a route:
+
+   ```sh
+   kubectl apply -f https://raw.githubusercontent.com/vanchonlee/pingora-gateway/v0.1.1/deploy/kind/smoke.yaml
+   kubectl -n smoke wait gateway/edge --for=condition=Programmed
+   kubectl -n smoke port-forward svc/pingora-edge 8080:80 &
+   curl -s localhost:8080/ | grep -i x-gateway
+   ```
+
+Each Gateway gets a Deployment and a Service named `pingora-<gateway>` in its
+namespace. Chart values (proxy resources and placement, watched namespaces,
+pull secrets) are listed in
+[charts/pingora-gateway/values.yaml](charts/pingora-gateway/values.yaml):
+`helm show values oci://ghcr.io/vanchonlee/charts/pingora-gateway`.
+
+While the GHCR packages are private, pulls need a Secret: set
+`imagePullSecrets` for the controller and `proxy.imagePullSecrets` for the
+proxies, whose Secret must exist in every Gateway namespace.
+
+### From source on kind
+
+Needs Docker, [kind](https://kind.sigs.k8s.io/), kubectl, Helm, Go and Rust
+(see [Build](#build)). `test/conformance/run.sh` builds both images, loads
+them into the kind cluster `pingora-gw`, installs the chart from
+`charts/pingora-gateway` with those images, and runs the conformance suite.
+It only ever uses `.kind/kubeconfig`, never your default kubeconfig. Once it
+has run, `deploy/kind/smoke.yaml` works there as in step 3.
 
 ## What works
 
@@ -75,7 +109,9 @@ Per-feature detail and where each piece lives: [docs/conformance.md](docs/confor
 | `tools` | Go | Pins `buf`, kept apart so its dependencies never move the controller's. |
 | `test/local` | | Controller, proxy and an echo backend on one machine, checked with curl. |
 | `test/conformance` | Go | Upstream conformance suite as a Job in kind. Own module. |
-| `deploy/kind`, `build` | | Controller manifests and Dockerfiles for kind. |
+| `charts/pingora-gateway` | Helm | The controller chart; releases also render it to `install.yaml`. |
+| `build`, `deploy/kind` | | Dockerfiles; a smoke-test Gateway. |
+| `.github/workflows` | | CI, and the release: images, chart and `install.yaml`. |
 
 ## Build
 
@@ -88,19 +124,20 @@ make lint       # buf lint, go vet, clippy -D warnings
 make test
 make build
 make e2e-local  # controller -static + proxy + echo backend, checked with curl
-make images     # container images for one platform (PLATFORM=linux/amd64 for x86 nodes)
+make images     # images for this machine's platform (PLATFORM=linux/amd64 for x86 nodes)
 test/conformance/run.sh   # Gateway API conformance on a local kind cluster
 ```
 
 ## Configuration
 
-Controller flags (`gw-controller -h` lists them all):
+Controller flags (`gw-controller -h` lists them all; the chart sets them from its values):
 
 | Flag | Default | What |
 | --- | --- | --- |
 | `-controller-name` | `github.com/vanchonlee/pingora-gateway` | `spec.controllerName` of the GatewayClasses it owns. |
-| `-proxy-image` | `pingora-gw-proxy:dev` | Image of the proxy Deployments. |
-| `-xds-address` | `https://gw-controller.gw-system:18000` | How proxies reach the controller. |
+| `-proxy-image` | the proxy image of the same release | Image of the proxy Deployments. |
+| `-proxy-image-pull-secrets` | none | imagePullSecrets of proxy pods. |
+| `-xds-address` | `https://pingora-gateway-controller.pingora-gateway-system:18000` | How proxies reach the controller. |
 | `-gateway-namespaces`, `-backend-namespaces` | all | Limit what is watched, so RBAC can be Roles. |
 | `-proxy-cpu`, `-proxy-memory`, `-proxy-node-selector` | none | Proxy pod resources and placement. |
 | `-xds-insecure` | false | Plaintext xDS without token checks; see below. |
@@ -126,7 +163,7 @@ ways (`controller/internal/xdsauth`):
   xDS server reads it.
 
 The controller needs RBAC to create TokenReviews, ServiceAccounts in Gateway
-namespaces, and the CA Secret in its own namespace; `deploy/kind` has it.
+namespaces, and the CA Secret in its own namespace; the chart has it.
 `-xds-insecure` turns all of this off (plaintext, no token check, an
 `http://` address), as does `-static` mode, which has no cluster to check
 tokens against and is meant for one machine (`make e2e-local`).

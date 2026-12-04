@@ -153,6 +153,10 @@ func (r *Reconciler) provision(ctx context.Context, gw *gwv1.Gateway, listeners 
 		}
 		spec.Containers = []corev1.Container{c}
 		spec.NodeSelector = r.ProxyNodeSelector
+		spec.ImagePullSecrets = nil
+		for _, name := range r.ProxyPullSecrets {
+			spec.ImagePullSecrets = append(spec.ImagePullSecrets, corev1.LocalObjectReference{Name: name})
+		}
 		return controllerutil.SetControllerReference(gw, dep, r.Scheme())
 	}); err != nil {
 		return nil, nil, fmt.Errorf("deployment %s/%s: %w", gw.Namespace, name, err)

@@ -22,5 +22,5 @@ The project is pre-1.0: fixes go to the latest release only.
   `-static` mode turn that off by design and are not meant for shared
   clusters.
 - The controller reads Secrets of type `kubernetes.io/tls` and creates
-  ServiceAccounts, Deployments and Services; `deploy/kind/controller.yaml`
-  shows the RBAC it needs.
+  ServiceAccounts, Deployments and Services; the RBAC it needs is in
+  `charts/pingora-gateway/templates/rbac.yaml`.

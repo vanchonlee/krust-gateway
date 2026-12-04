@@ -1,0 +1,231 @@
+# Publishes a release for a tag vX.Y.Z (or vX.Y.Z-rc.N, as a prerelease):
+#   ghcr.io/<owner>/pingora-gateway-controller:X.Y.Z   linux/amd64 + linux/arm64
+#   ghcr.io/<owner>/pingora-gateway-proxy:X.Y.Z        linux/amd64 + linux/arm64
+#   oci://ghcr.io/<owner>/charts/pingora-gateway       chart version X.Y.Z
+#   GitHub Release with install.yaml and the chart archive
+# then installs the published chart on kind and sends a request through it.
+name: release
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+
+env:
+  REGISTRY: ghcr.io/${{ github.repository_owner }}
+  SOURCE: https://github.com/${{ github.repository }}
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      prerelease: ${{ steps.v.outputs.prerelease }}
+    steps:
+      - id: v
+        run: |
+          v=${GITHUB_REF_NAME#v}
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          if [[ $v == *-* ]]; then echo prerelease=true; else echo prerelease=false; fi >> "$GITHUB_OUTPUT"
+
+  controller:
+    needs: version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: controller/go.mod
+          cache-dependency-path: controller/go.sum
+      # The image only copies the binary, so both architectures are built
+      # here and no emulation is needed.
+      - run: |
+          for arch in amd64 arm64; do
+            CGO_ENABLED=0 GOOS=linux GOARCH=$arch go -C controller build -trimpath \
+              -ldflags "-s -w -X main.version=${{ needs.version.outputs.version }}" \
+              -o "$PWD/bin/linux/$arch/gw-controller" ./cmd/gw-controller
+          done
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: build/controller.Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ env.REGISTRY }}/pingora-gateway-controller:${{ needs.version.outputs.version }}
+            ${{ needs.version.outputs.prerelease == 'false' && format('{0}/pingora-gateway-controller:latest', env.REGISTRY) || '' }}
+          labels: |
+            org.opencontainers.image.source=${{ env.SOURCE }}
+            org.opencontainers.image.version=${{ needs.version.outputs.version }}
+            org.opencontainers.image.licenses=Apache-2.0
+
+  # The proxy compiles Rust and BoringSSL, far too slow under emulation, so
+  # each architecture builds on its own runner and pushes by digest.
+  proxy:
+    needs: version
+    strategy:
+      matrix:
+        include:
+          - {arch: amd64, runner: ubuntu-24.04}
+          - {arch: arm64, runner: ubuntu-24.04-arm}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.93
+      # build/proxy.Dockerfile builds offline from proxy/vendor.
+      - run: cd proxy && cargo vendor --locked --versioned-dirs vendor >/dev/null
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: build/proxy.Dockerfile
+          platforms: linux/${{ matrix.arch }}
+          outputs: type=image,name=${{ env.REGISTRY }}/pingora-gateway-proxy,push-by-digest=true,name-canonical=true,push=true
+          labels: |
+            org.opencontainers.image.source=${{ env.SOURCE }}
+            org.opencontainers.image.version=${{ needs.version.outputs.version }}
+            org.opencontainers.image.licenses=Apache-2.0
+      - run: |
+          mkdir -p digests
+          echo "${{ steps.build.outputs.digest }}" > "digests/${{ matrix.arch }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: proxy-digest-${{ matrix.arch }}
+          path: digests/${{ matrix.arch }}
+          retention-days: 1
+
+  proxy-manifest:
+    needs: [version, proxy]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: proxy-digest-*
+          merge-multiple: true
+          path: digests
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - run: |
+          image=$REGISTRY/pingora-gateway-proxy
+          tags=(-t "$image:${{ needs.version.outputs.version }}")
+          if [[ ${{ needs.version.outputs.prerelease }} == false ]]; then tags+=(-t "$image:latest"); fi
+          docker buildx imagetools create "${tags[@]}" $(for f in digests/*; do echo "$image@$(cat "$f")"; done)
+          docker buildx imagetools inspect "$image:${{ needs.version.outputs.version }}"
+
+  release:
+    needs: [version, controller, proxy-manifest]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+      - name: Chart
+        run: |
+          helm package charts/pingora-gateway --version "$VERSION" --app-version "$VERSION" -d dist
+          echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
+          helm push "dist/pingora-gateway-$VERSION.tgz" "oci://$REGISTRY/charts"
+      - name: install.yaml
+        run: |
+          {
+            echo "# pingora-gateway $VERSION: controller in pingora-gateway-system and the GatewayClass \"pingora\"."
+            echo "# Install the Gateway API CRDs first; see the README."
+            helm template pingora-gateway "dist/pingora-gateway-$VERSION.tgz" \
+              --namespace pingora-gateway-system --set createNamespace=true
+          } > dist/install.yaml
+      - name: Release
+        run: |
+          base=${VERSION%%-*}
+          {
+            if [[ $VERSION == *-* ]]; then echo "Release candidate of v$base."; echo; fi
+            awk -v h="## v$base" '$0 ~ "^## " { on = index($0, h) == 1; next } on' CHANGELOG.md
+          } > notes.md
+          flags=()
+          if [[ ${{ needs.version.outputs.prerelease }} == true ]]; then flags+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md "${flags[@]}" \
+            dist/install.yaml "dist/pingora-gateway-$VERSION.tgz"
+
+  # Installs what was just published, the way the README says to.
+  smoke:
+    needs: [version, release]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+      - uses: helm/kind-action@v1
+        with:
+          cluster_name: smoke
+      - name: Gateway API CRDs
+        run: |
+          gwapi=$(awk '$1 == "sigs.k8s.io/gateway-api" { print $2 }' controller/go.mod)
+          kubectl apply --server-side -f "https://github.com/kubernetes-sigs/gateway-api/releases/download/$gwapi/standard-install.yaml"
+      - name: install.yaml is accepted
+        run: |
+          gh release download "$GITHUB_REF_NAME" -p install.yaml -D dist
+          kubectl apply --dry-run=server -f dist/install.yaml
+      - name: Install the chart from GHCR
+        run: |
+          # Pull secrets are needed only while the packages are private.
+          for ns in pingora-gateway-system smoke; do
+            kubectl create namespace "$ns"
+            kubectl -n "$ns" create secret docker-registry ghcr --docker-server=ghcr.io \
+              --docker-username="${{ github.actor }}" --docker-password="${{ secrets.GITHUB_TOKEN }}"
+          done
+          echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
+          helm install pingora-gateway "oci://$REGISTRY/charts/pingora-gateway" --version "$VERSION" \
+            --namespace pingora-gateway-system \
+            --set 'imagePullSecrets[0].name=ghcr' --set 'proxy.imagePullSecrets[0]=ghcr' --wait --timeout 3m
+      - name: A request through a Gateway
+        run: |
+          kubectl apply -f deploy/kind/smoke.yaml
+          kubectl -n smoke wait gateway/edge --for=condition=Programmed --timeout=3m
+          kubectl -n smoke rollout status deploy/pingora-edge --timeout=3m
+          kubectl -n smoke port-forward svc/pingora-edge 8080:80 &
+          for _ in $(seq 30); do curl -sf localhost:8080/ -o out.txt && break; sleep 2; done
+          grep -i 'x-gateway' out.txt
+      - if: failure()
+        run: |
+          kubectl get pods -A
+          kubectl -n pingora-gateway-system logs deploy/pingora-gateway-controller --tail=100 || true
+          kubectl -n smoke describe pods || true

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Runs the Gateway API conformance suite on a local kind cluster:
 # creates or reuses the cluster, installs the Gateway API CRDs, builds and
-# loads the images, deploys the controller, and runs the suite as a Job.
+# loads the images, installs the Helm chart, and runs the suite as a Job.
 # The log goes to .kind/conformance.log, the summary to stdout.
 #
-# kubectl and kind only ever use .kind/kubeconfig, never the default
+# kubectl, helm and kind only ever use .kind/kubeconfig, never the default
 # kubeconfig or any other cluster.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -55,17 +55,23 @@ GWAPI=$(go -C controller list -m -f '{{.Dir}}' sigs.k8s.io/gateway-api)
 kubectl apply --server-side -f "$GWAPI/config/crd/standard" >/dev/null
 
 echo "building images"
-CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go -C controller build -o "$PWD/bin/linux/gw-controller" ./cmd/gw-controller
-(cd test/conformance && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go test -c -o "$OLDPWD/bin/linux/conformance.test" .)
-docker build -q -f build/controller.Dockerfile -t pingora-gw-controller:dev . >/dev/null
+ARCH=$(go env GOARCH)
+CGO_ENABLED=0 GOOS=linux GOARCH=$ARCH go -C controller build -o "$PWD/bin/linux/$ARCH/gw-controller" ./cmd/gw-controller
+(cd test/conformance && CGO_ENABLED=0 GOOS=linux GOARCH=$ARCH go test -c -o "$OLDPWD/bin/linux/conformance.test" .)
+docker build -q -f build/controller.Dockerfile -t pingora-gateway-controller:dev . >/dev/null
 (cd proxy && cargo vendor --locked --versioned-dirs vendor >/dev/null 2>&1)
-docker build -q -f build/proxy.Dockerfile -t pingora-gw-proxy:dev . >/dev/null
+docker build -q -f build/proxy.Dockerfile -t pingora-gateway-proxy:dev . >/dev/null
 docker build -q -f build/conformance.Dockerfile -t gw-conformance:dev . >/dev/null
-kind load docker-image --name "$CLUSTER" pingora-gw-controller:dev pingora-gw-proxy:dev gw-conformance:dev >/dev/null
+kind load docker-image --name "$CLUSTER" pingora-gateway-controller:dev pingora-gateway-proxy:dev gw-conformance:dev >/dev/null
 
-kubectl apply -f deploy/kind/controller.yaml >/dev/null
-kubectl -n gw-system rollout restart deploy/gw-controller >/dev/null
-kubectl -n gw-system rollout status deploy/gw-controller --timeout=120s
+# The released chart, with the images loaded above instead of GHCR's.
+helm upgrade --install pingora-gateway charts/pingora-gateway --kube-context "kind-$CLUSTER" \
+  --namespace pingora-gateway-system --create-namespace \
+  --set image.repository=pingora-gateway-controller,image.tag=dev,image.pullPolicy=Never \
+  --set proxy.image.repository=pingora-gateway-proxy,proxy.image.tag=dev >/dev/null
+# Same tag, new image: restart to pick it up.
+kubectl -n pingora-gateway-system rollout restart deploy/pingora-gateway-controller >/dev/null
+kubectl -n pingora-gateway-system rollout status deploy/pingora-gateway-controller --timeout=120s
 # Proxies kept from an earlier run (base Gateways) still run the old image.
 for d in $(kubectl get deploy -A -l app.kubernetes.io/name=gw-proxy -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}{" "}{end}'); do
   kubectl -n "${d%%/*}" rollout restart "deploy/${d#*/}" >/dev/null

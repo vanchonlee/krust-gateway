@@ -1,0 +1,14 @@
+apiVersion: v2
+name: pingora-gateway
+description: Kubernetes Gateway API implementation with a Go controller and a Rust data plane built on Pingora.
+type: application
+# Both are set to the release version by the release workflow.
+version: 0.1.1
+appVersion: "0.1.1"
+home: https://github.com/vanchonlee/pingora-gateway
+sources:
+  - https://github.com/vanchonlee/pingora-gateway
+annotations:
+  artifacthub.io/license: Apache-2.0
+keywords: [gateway-api, ingress, pingora, proxy]
+kubeVersion: ">=1.26.0-0"

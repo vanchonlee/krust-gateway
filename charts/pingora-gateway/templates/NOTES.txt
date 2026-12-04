@@ -1,0 +1,14 @@
+pingora-gateway {{ .Chart.AppVersion }} is installed in {{ .Release.Namespace }}.
+
+{{- if .Values.gatewayClass.create }}
+
+Gateways with gatewayClassName: {{ .Values.gatewayClass.name }} now get a proxy
+Deployment and Service in their own namespace.
+{{- end }}
+
+The Gateway API CRDs are not part of this chart. If they are not installed:
+  kubectl apply --server-side -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.7.0/standard-install.yaml
+{{- with .Values.proxy.imagePullSecrets }}
+
+Proxy pods pull with {{ join ", " . }}; create it in every Gateway namespace.
+{{- end }}

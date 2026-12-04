@@ -48,7 +48,7 @@ var tokens = reviewer{
 	"default-sa": {Namespace: "web", Name: "default"},
 }
 
-const serverName = "gw-controller.gw-system"
+const serverName = "pingora-gateway-controller.pingora-gateway-system"
 
 // serve starts an xDS server with TLS and token checks, holding one
 // listener for Gateway web/edge and one for web/admin. It returns a client

@@ -1,0 +1,107 @@
+{{- $proxyTag := .Values.proxy.image.tag | default .Chart.AppVersion }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "pingora-gateway.name" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "pingora-gateway.labels" . | nindent 4 }}
+spec:
+  # One replica: status writes and proxy provisioning are not coordinated
+  # between replicas (no leader election yet).
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "pingora-gateway.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "pingora-gateway.selectorLabels" . | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ include "pingora-gateway.name" . }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: controller
+        image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+        imagePullPolicy: {{ .Values.image.pullPolicy }}
+        args:
+        - -controller-name={{ .Values.controllerName }}
+        - -proxy-image={{ .Values.proxy.image.repository }}:{{ $proxyTag }}
+        - -xds-address={{ include "pingora-gateway.xdsAddress" . }}
+        - -xds-audience={{ .Values.xds.audience }}
+        - -xds-ca-secret={{ .Values.xds.caSecret }}
+        - -metrics-listen=:{{ .Values.metrics.port }}
+        {{- if .Values.xds.insecure }}
+        - -xds-insecure
+        {{- end }}
+        {{- with .Values.proxy.imagePullSecrets }}
+        - -proxy-image-pull-secrets={{ join "," . }}
+        {{- end }}
+        {{- with .Values.proxy.cpu }}
+        - -proxy-cpu={{ . }}
+        {{- end }}
+        {{- with .Values.proxy.memory }}
+        - -proxy-memory={{ . }}
+        {{- end }}
+        {{- with .Values.proxy.nodeSelector }}
+        {{- $pairs := list }}
+        {{- range $k, $v := . }}{{ $pairs = append $pairs (printf "%s=%s" $k $v) }}{{ end }}
+        - -proxy-node-selector={{ join "," $pairs }}
+        {{- end }}
+        {{- with .Values.gatewayNamespaces }}
+        - -gateway-namespaces={{ join "," . }}
+        {{- end }}
+        {{- with .Values.backendNamespaces }}
+        - -backend-namespaces={{ join "," . }}
+        {{- end }}
+        {{- range .Values.extraArgs }}
+        - {{ . }}
+        {{- end }}
+        env:
+        - name: POD_NAMESPACE
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.namespace
+        ports:
+        - name: xds
+          containerPort: 18000
+        - name: metrics
+          containerPort: {{ .Values.metrics.port }}
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
+        {{- with .Values.resources }}
+        resources:
+          {{- toYaml . | nindent 10 }}
+        {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
