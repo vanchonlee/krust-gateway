@@ -85,7 +85,7 @@ func TestCertificateSecretsMustExistAndParse(t *testing.T) {
 		https("good", 443, "a.example.com", secret("good")),
 		https("missing", 8443, "", secret("nope")),
 		https("malformed", 9443, "", secret("malformed")),
-	), Grants{}, secretMap(good, malformed))
+	), nil, Grants{}, secretMap(good, malformed))
 
 	if len(got.Listeners) != 1 || len(got.Certs) != 1 {
 		t.Fatalf("listeners %v certs %d", got.Listeners, len(got.Certs))

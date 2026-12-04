@@ -115,7 +115,7 @@ func TestTLSRouteSpecificHostnameBeatsOlderRoute(t *testing.T) {
 func TestTLSListenerNeedsPassthrough(t *testing.T) {
 	terminate := ptr(gwv1.TLSModeTerminate)
 	for _, mode := range []*gwv1.TLSModeType{nil, terminate} {
-		got := Listeners(gateway(tlsListener("tls", 443, "", mode)), Grants{}, testSecrets)
+		got := Listeners(gateway(tlsListener("tls", 443, "", mode)), nil, Grants{}, testSecrets)
 		if len(got.Listeners) != 0 || got.Statuses[0].Problems[0].Reason != gwv1.ListenerReasonUnsupportedValue {
 			t.Errorf("mode %v: got %v, %v", mode, got.Listeners, got.Statuses)
 		}

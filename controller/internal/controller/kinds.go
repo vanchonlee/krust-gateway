@@ -23,6 +23,9 @@ import (
 type Kinds struct {
 	GRPCRoute bool
 	TLSRoute  bool
+	// ListenerSet also brings status.attachedListenerSets on Gateways,
+	// which older Gateway CRDs do not have.
+	ListenerSet bool
 	// BackendTLSPolicy also brings a watch on ConfigMaps, its CA bundles.
 	BackendTLSPolicy bool
 	// ReferenceGrant is "v1", "v1beta1", or "" when not served. Without
@@ -62,6 +65,7 @@ func DetectKinds(d discovery.DiscoveryInterface) (Kinds, error) {
 	k := Kinds{
 		GRPCRoute:        slices.Contains(v1, "grpcroutes"),
 		TLSRoute:         slices.Contains(v1, "tlsroutes"),
+		ListenerSet:      slices.Contains(v1, "listenersets"),
 		BackendTLSPolicy: slices.Contains(v1, "backendtlspolicies"),
 	}
 	if slices.Contains(v1, "referencegrants") {
@@ -87,6 +91,9 @@ func (k Kinds) watched() []client.Object {
 	}
 	if k.TLSRoute {
 		objs = append(objs, &gwv1.TLSRoute{})
+	}
+	if k.ListenerSet {
+		objs = append(objs, &gwv1.ListenerSet{})
 	}
 	if rg := k.referenceGrant(); rg != nil {
 		objs = append(objs, rg)
@@ -114,7 +121,8 @@ func (k Kinds) referenceGrant() client.Object {
 // ServiceAccounts: only the proxies' (see ProxySACache).
 //
 // With gatewayNamespaces set, the controller works in those namespaces only:
-// Gateways, routes, Secrets and proxy Deployments are read there.
+// Gateways, ListenerSets, routes, Secrets and proxy Deployments are read
+// there.
 // Services, EndpointSlices, ReferenceGrants, BackendTLSPolicies and
 // ConfigMaps (their CA bundles) are also read in backendNamespaces, so
 // routes can send traffic there (with a ReferenceGrant). RBAC can then be Roles in those namespaces instead of a
@@ -154,6 +162,9 @@ func (k Kinds) CacheOptions(gatewayNamespaces, backendNamespaces []string) cache
 	}
 	if k.TLSRoute {
 		opts.ByObject[&gwv1.TLSRoute{}] = cache.ByObject{Namespaces: gw}
+	}
+	if k.ListenerSet {
+		opts.ByObject[&gwv1.ListenerSet{}] = cache.ByObject{Namespaces: gw}
 	}
 	return opts
 }

@@ -75,27 +75,134 @@ func containsKind(ks []gwv1.Kind, k gwv1.Kind) bool {
 	return false
 }
 
+// gatewayAddresses are the addresses a Gateway reports: its proxy Service's
+// cluster IP.
+func gatewayAddresses(svc *corev1.Service) []gwv1.GatewayStatusAddress {
+	if svc == nil || svc.Spec.ClusterIP == "" || svc.Spec.ClusterIP == corev1.ClusterIPNone {
+		return nil
+	}
+	return []gwv1.GatewayStatusAddress{{Type: ptr(gwv1.IPAddressType), Value: svc.Spec.ClusterIP}}
+}
+
+// proxyReady reports whether a Gateway's proxy serves traffic.
+func proxyReady(dep *appsv1.Deployment, svc *corev1.Service) bool {
+	return dep != nil && dep.Status.AvailableReplicas > 0 && len(gatewayAddresses(svc)) > 0
+}
+
+// servedCount reports whether any and all of a parent's listeners are
+// served, which decides its Accepted condition.
+func servedCount(statuses []compile.ListenerStatus) (anyServed, allServed bool) {
+	allServed = true
+	for _, s := range statuses {
+		anyServed = anyServed || s.Served
+		allServed = allServed && s.Served
+	}
+	return anyServed, allServed
+}
+
 // gatewayStatus builds a Gateway's status from its compiled output and the
-// state of its proxy.
-func gatewayStatus(gw *gwv1.Gateway, out compile.Output, dep *appsv1.Deployment, svc *corev1.Service) gwv1.GatewayStatus {
+// state of its proxy. listenerSets is whether the cluster serves
+// ListenerSets; without them status.attachedListenerSets is left unset.
+func gatewayStatus(gw *gwv1.Gateway, out compile.Output, dep *appsv1.Deployment, svc *corev1.Service,
+	listenerSets bool) gwv1.GatewayStatus {
 	gen := gw.Generation
 	st := *gw.Status.DeepCopy()
+	st.Addresses = gatewayAddresses(svc)
+	ready := proxyReady(dep, svc)
+	st.Listeners = listenerStatuses(gw.Spec.Listeners, out.ListenerStatuses, st.Listeners, ready, gen)
 
-	st.Addresses = nil
-	if svc != nil && svc.Spec.ClusterIP != "" && svc.Spec.ClusterIP != corev1.ClusterIPNone {
-		st.Addresses = []gwv1.GatewayStatusAddress{{Type: ptr(gwv1.IPAddressType), Value: svc.Spec.ClusterIP}}
+	anyServed, allServed := servedCount(out.ListenerStatuses)
+	switch {
+	case anyServed && allServed:
+		setCondition(&st.Conditions, string(gwv1.GatewayConditionAccepted), true, string(gwv1.GatewayReasonAccepted), "", gen)
+	case anyServed:
+		setCondition(&st.Conditions, string(gwv1.GatewayConditionAccepted), true, string(gwv1.GatewayReasonListenersNotValid), "some listeners are not valid", gen)
+	default:
+		setCondition(&st.Conditions, string(gwv1.GatewayConditionAccepted), false, string(gwv1.GatewayReasonListenersNotValid), "no listener is valid", gen)
 	}
-	ready := dep != nil && dep.Status.AvailableReplicas > 0 && len(st.Addresses) > 0
+	if ready && anyServed {
+		setCondition(&st.Conditions, string(gwv1.GatewayConditionProgrammed), true, string(gwv1.GatewayReasonProgrammed), "", gen)
+	} else {
+		setCondition(&st.Conditions, string(gwv1.GatewayConditionProgrammed), false, string(gwv1.GatewayReasonPending), "waiting for the proxy", gen)
+	}
 
-	previous := map[gwv1.SectionName]gwv1.ListenerStatus{}
-	for _, l := range st.Listeners {
-		previous[l.Name] = l
+	st.AttachedListenerSets = nil
+	if listenerSets {
+		var n int32
+		for _, s := range out.ListenerSetStatuses {
+			if s.Accepted() {
+				n++
+			}
+		}
+		st.AttachedListenerSets = &n
+	}
+	return st
+}
+
+// listenerSetStatus builds the status of a ListenerSet from the compiled
+// output of its Gateway and whether the Gateway's proxy is ready.
+func listenerSetStatus(ls *gwv1.ListenerSet, cs compile.ListenerSetStatus, ready bool) gwv1.ListenerSetStatus {
+	gen := ls.Generation
+	st := *ls.Status.DeepCopy()
+	if cs.Rejected != "" {
+		msg := "the Gateway's allowedListeners does not select this ListenerSet"
+		if cs.Rejected == gwv1.ListenerSetReasonParentNotAccepted {
+			msg = "the Gateway is not accepted"
+		}
+		setCondition(&st.Conditions, string(gwv1.ListenerSetConditionAccepted), false, string(cs.Rejected), msg, gen)
+		setCondition(&st.Conditions, string(gwv1.ListenerSetConditionProgrammed), false, string(cs.Rejected), msg, gen)
+		st.Listeners = nil
+		return st
+	}
+
+	// A ListenerEntry and its status have the same fields as a Gateway
+	// Listener and its status.
+	specs := make([]gwv1.Listener, len(ls.Spec.Listeners))
+	for i, e := range ls.Spec.Listeners {
+		specs[i] = gwv1.Listener(e)
+	}
+	existing := make([]gwv1.ListenerStatus, len(st.Listeners))
+	for i, e := range st.Listeners {
+		existing[i] = gwv1.ListenerStatus(e)
 	}
 	st.Listeners = nil
-	served := 0
-	for i := range gw.Spec.Listeners {
-		l := &gw.Spec.Listeners[i]
-		cs := out.ListenerStatuses[i]
+	for _, l := range listenerStatuses(specs, cs.Listeners, existing, ready, gen) {
+		st.Listeners = append(st.Listeners, gwv1.ListenerEntryStatus(l))
+	}
+
+	anyServed, allServed := servedCount(cs.Listeners)
+	switch {
+	case anyServed && allServed:
+		setCondition(&st.Conditions, string(gwv1.ListenerSetConditionAccepted), true, string(gwv1.ListenerSetReasonAccepted), "", gen)
+	case anyServed:
+		setCondition(&st.Conditions, string(gwv1.ListenerSetConditionAccepted), true, string(gwv1.ListenerSetReasonListenersNotValid), "some listeners are not valid", gen)
+	default:
+		setCondition(&st.Conditions, string(gwv1.ListenerSetConditionAccepted), false, string(gwv1.ListenerSetReasonListenersNotValid), "no listener is valid", gen)
+	}
+	switch {
+	case !anyServed:
+		setCondition(&st.Conditions, string(gwv1.ListenerSetConditionProgrammed), false, string(gwv1.ListenerSetReasonListenersNotValid), "no listener is valid", gen)
+	case !ready:
+		setCondition(&st.Conditions, string(gwv1.ListenerSetConditionProgrammed), false, string(gwv1.ListenerSetReasonPending), "waiting for the proxy", gen)
+	default:
+		setCondition(&st.Conditions, string(gwv1.ListenerSetConditionProgrammed), true, string(gwv1.ListenerSetReasonProgrammed), "", gen)
+	}
+	return st
+}
+
+// listenerStatuses builds the status of a Gateway's or ListenerSet's
+// listeners from their compiled statuses, keeping the transition times of
+// existing conditions.
+func listenerStatuses(specs []gwv1.Listener, compiled []compile.ListenerStatus, existing []gwv1.ListenerStatus,
+	ready bool, gen int64) []gwv1.ListenerStatus {
+	previous := map[gwv1.SectionName]gwv1.ListenerStatus{}
+	for _, l := range existing {
+		previous[l.Name] = l
+	}
+	var out []gwv1.ListenerStatus
+	for i := range specs {
+		l := &specs[i]
+		cs := compiled[i]
 		ls := previous[l.Name]
 		ls.Name = l.Name
 		ls.AttachedRoutes = cs.AttachedRoutes
@@ -128,40 +235,26 @@ func gatewayStatus(gw *gwv1.Gateway, out compile.Output, dep *appsv1.Deployment,
 		if invalidKinds {
 			resolved, resolvedReason, resolvedMsg = false, string(gwv1.ListenerReasonInvalidRouteKinds), "allowedRoutes.kinds names a kind this listener cannot serve"
 		}
+		// A conflicted listener is not accepted, and says why in both.
+		if conflicted {
+			accepted, acceptedReason, acceptedMsg = false, conflictReason, conflictMsg
+		}
 		setCondition(&ls.Conditions, string(gwv1.ListenerConditionAccepted), accepted, acceptedReason, acceptedMsg, gen)
 		setCondition(&ls.Conditions, string(gwv1.ListenerConditionConflicted), conflicted, conflictReason, conflictMsg, gen)
 		setCondition(&ls.Conditions, string(gwv1.ListenerConditionResolvedRefs), resolved, resolvedReason, resolvedMsg, gen)
 		switch {
+		case conflicted:
+			setCondition(&ls.Conditions, string(gwv1.ListenerConditionProgrammed), false, conflictReason, conflictMsg, gen)
 		case !cs.Served:
 			setCondition(&ls.Conditions, string(gwv1.ListenerConditionProgrammed), false, string(gwv1.ListenerReasonInvalid), "listener is not served", gen)
 		case !ready:
 			setCondition(&ls.Conditions, string(gwv1.ListenerConditionProgrammed), false, string(gwv1.ListenerReasonPending), "proxy is not ready", gen)
 		default:
-			served++
 			setCondition(&ls.Conditions, string(gwv1.ListenerConditionProgrammed), true, string(gwv1.ListenerReasonProgrammed), "", gen)
 		}
-		st.Listeners = append(st.Listeners, ls)
+		out = append(out, ls)
 	}
-
-	anyServed, allServed := false, true
-	for _, s := range out.ListenerStatuses {
-		anyServed = anyServed || s.Served
-		allServed = allServed && s.Served
-	}
-	switch {
-	case anyServed && allServed:
-		setCondition(&st.Conditions, string(gwv1.GatewayConditionAccepted), true, string(gwv1.GatewayReasonAccepted), "", gen)
-	case anyServed:
-		setCondition(&st.Conditions, string(gwv1.GatewayConditionAccepted), true, string(gwv1.GatewayReasonListenersNotValid), "some listeners are not valid", gen)
-	default:
-		setCondition(&st.Conditions, string(gwv1.GatewayConditionAccepted), false, string(gwv1.GatewayReasonListenersNotValid), "no listener is valid", gen)
-	}
-	if ready && served > 0 {
-		setCondition(&st.Conditions, string(gwv1.GatewayConditionProgrammed), true, string(gwv1.GatewayReasonProgrammed), "", gen)
-	} else {
-		setCondition(&st.Conditions, string(gwv1.GatewayConditionProgrammed), false, string(gwv1.GatewayReasonPending), "waiting for the proxy", gen)
-	}
-	return st
+	return out
 }
 
 // routeParents merges this controller's parent statuses into a route's

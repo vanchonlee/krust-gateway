@@ -37,10 +37,10 @@ func TestDetectKinds(t *testing.T) {
 	}
 
 	v17 := discoveryOf(map[string][]string{
-		"gateway.networking.k8s.io/v1": {"gatewayclasses", "gateways", "httproutes", "grpcroutes", "tlsroutes", "referencegrants"},
+		"gateway.networking.k8s.io/v1": {"gatewayclasses", "gateways", "listenersets", "httproutes", "grpcroutes", "tlsroutes", "referencegrants"},
 	})
 	k, err = DetectKinds(v17)
-	if err != nil || k != (Kinds{GRPCRoute: true, TLSRoute: true, ReferenceGrant: "v1"}) {
+	if err != nil || k != (Kinds{GRPCRoute: true, TLSRoute: true, ListenerSet: true, ReferenceGrant: "v1"}) {
 		t.Errorf("v1.7: %+v, %v", k, err)
 	}
 
@@ -72,7 +72,7 @@ func TestWatchedFollowsKinds(t *testing.T) {
 }
 
 func TestCacheOptionsInNamespaces(t *testing.T) {
-	k := Kinds{GRPCRoute: true}
+	k := Kinds{GRPCRoute: true, ListenerSet: true}
 	whole := k.CacheOptions(nil, nil)
 	if len(whole.DefaultNamespaces) != 0 || len(whole.ByObject) != 2 {
 		t.Errorf("cluster-wide: %+v", whole)

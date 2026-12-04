@@ -419,7 +419,7 @@ func TestCrossNamespaceCertificateWithGrant(t *testing.T) {
 			To:   []gwv1.ReferenceGrantTo{{Kind: "Secret", Name: ptr(gwv1.ObjectName("shared"))}},
 		},
 	}})
-	got := Listeners(gateway(https("a", 443, "a.example.com", cert)), grants, testSecrets)
+	got := Listeners(gateway(https("a", 443, "a.example.com", cert)), nil, grants, testSecrets)
 	if len(got.Listeners) != 1 || !slices.Equal(got.Listeners[0].CertNames, []string{"certs/shared"}) {
 		t.Errorf("listeners %v, statuses %+v", got.Listeners, got.Statuses)
 	}

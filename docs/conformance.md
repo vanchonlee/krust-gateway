@@ -22,7 +22,7 @@ cluster, profiles `GATEWAY-HTTP`, `GATEWAY-GRPC` and `GATEWAY-TLS`, with the
 extended features listed in the script. Latest run (2026-12-04, xDS over TLS
 with proxy token checks): **95 tests pass, 0 fail, 75 skipped**. The skipped tests cover features not claimed
 yet: TLSRoute terminate and mixed modes (with BackendTLSPolicyTLSRouteTerminate),
-TCP/UDP routes, ListenerSet, frontend mTLS, mirror, CORS, WebSocket, H2C backends, static
+TCP/UDP routes, frontend mTLS, mirror, CORS, WebSocket, H2C backends, static
 addresses and Mesh.
 
 Passing: every core test of the three profiles, including HTTPS listeners
@@ -38,7 +38,7 @@ conflicts, SAN validation, gRPC over backend TLS, status).
 
 | Feature | Controller | Contract | Proxy | Notes |
 | --- | --- | --- | --- | --- |
-| Gateway | ✅ | ✅ `Listener`, `Cert` | ✅ | Listener merge, conflicts, allowedRoutes, attachedRoutes (also on listeners with unresolved refs), certificateRefs checked (Secret exists, PEM parses, key matches), status. HTTPS terminated by the proxy, certificate chosen by SNI. Proxy Deployment and Service per Gateway. |
+| Gateway | ✅ | ✅ `Listener`, `Cert` | ✅ | Listener merge, conflicts (conflicted listeners are not accepted), allowedRoutes, attachedRoutes (also on listeners with unresolved refs), certificateRefs checked (Secret exists, PEM parses, key matches), status. HTTPS terminated by the proxy, certificate chosen by SNI. Proxy Deployment and Service per Gateway. |
 | GatewayPort8080 | ✅ | ✅ `Listener.port` | ✅ | One Pingora service per served port. |
 | GatewayHTTPListenerIsolation | ✅ | ✅ table rule | — | Each table takes rules only from the most specific listener covering it; a listener with no routes still gets an empty table. |
 | GatewayRouteHostnameIntersectionPrecedence | ✅ | ✅ `HttpRouteTable.hostname` | ✅ lookup | Tables carry the intersected hostname; precedence ranks the hostname as written on the route. |
@@ -46,12 +46,12 @@ conflicts, SAN validation, gRPC over backend TLS, status).
 | GatewayAddressEmpty | ⬜ | — | — | |
 | GatewayAddressRoutability, …Cluster | ⬜ | — | — | |
 | GatewayInfrastructure | ⬜ | — | — | Labels and annotations on generated objects. |
-| ListenerSet | ⬜ | — | — | Merged into `Listener`s by the controller. |
+| ListenerSet | ✅ | — | — | Merged into `Listener`s by the controller when the Gateway's allowedListeners selects it. Precedence: the Gateway's listeners, then ListenerSets oldest first, then by namespace/name; a listener that conflicts with one of higher precedence is left out alone (Accepted and Programmed False with the conflict reason). Routes attach through a ListenerSet parentRef only to its listeners (sectionName, port), a Gateway parentRef only to the Gateway's; allowedRoutes `Same` and certificateRef ReferenceGrants are those of the ListenerSet's namespace and kind. ListenerSet status and the Gateway's attachedListenerSets. |
 | GatewayListenerFilters | ⬜ | ✅ `HttpRouteTable.listener_filters` | ⬜ | |
 | GatewayFrontendClientCertificateValidation | ⬜ | ✅ `Listener.client_validation` | ⬜ | BoringSSL verify callback per port. |
 | …InsecureFallback | ⬜ | ✅ `ClientValidationMode` | ⬜ | |
 | ClusterTrustBundle | ⬜ | — | — | Controller reads it into `ca_bundle_pem`. |
-| ReferenceGrant | ✅ | — | — | Listener certificateRefs and HTTPRoute backendRefs, mirror and ExternalAuth refs. |
+| ReferenceGrant | ✅ | — | — | Gateway and ListenerSet listener certificateRefs and HTTPRoute backendRefs, mirror and ExternalAuth refs. |
 
 ## HTTPRoute
 

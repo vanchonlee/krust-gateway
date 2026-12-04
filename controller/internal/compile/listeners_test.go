@@ -38,7 +38,7 @@ func TestListenersMergeByPortAndSortCerts(t *testing.T) {
 		https("b", 443, "b.example.com", secret("b-cert")),
 		gwv1.Listener{Name: "http", Port: 80, Protocol: gwv1.HTTPProtocolType},
 		https("a", 443, "a.example.com", secret("a-cert"), secret("b-cert")),
-	), Grants{}, testSecrets)
+	), nil, Grants{}, testSecrets)
 
 	want := []*gwv1alpha1.Listener{
 		{Name: "80", Port: 80, Protocol: gwv1alpha1.Protocol_PROTOCOL_HTTP},
@@ -59,7 +59,7 @@ func TestConflictingListenersAreAllLeftOut(t *testing.T) {
 		https("one", 443, "same.example.com", secret("a")),
 		https("two", 443, "same.example.com", secret("b")),
 		https("three", 443, "other.example.com", secret("c")),
-	), Grants{}, testSecrets)
+	), nil, Grants{}, testSecrets)
 
 	assertListeners(t, got.Listeners, []*gwv1alpha1.Listener{
 		{Name: "443", Port: 443, Protocol: gwv1alpha1.Protocol_PROTOCOL_HTTPS, CertNames: []string{"web/c"}},
@@ -87,7 +87,7 @@ func TestCertificateRefsOutsideTheNamespaceAreRefused(t *testing.T) {
 	got := Listeners(gateway(
 		https("mixed", 443, "a.example.com", secret("own"), cross),
 		https("only-cross", 8443, "b.example.com", cross),
-	), Grants{}, testSecrets)
+	), nil, Grants{}, testSecrets)
 
 	assertListeners(t, got.Listeners, []*gwv1alpha1.Listener{
 		{Name: "443", Port: 443, Protocol: gwv1alpha1.Protocol_PROTOCOL_HTTPS, CertNames: []string{"web/own"}},
@@ -103,7 +103,7 @@ func TestCertificateRefsOutsideTheNamespaceAreRefused(t *testing.T) {
 }
 
 func TestUnsupportedProtocolsAreReported(t *testing.T) {
-	got := Listeners(gateway(gwv1.Listener{Name: "tcp", Port: 5432, Protocol: gwv1.TCPProtocolType}), Grants{}, testSecrets)
+	got := Listeners(gateway(gwv1.Listener{Name: "tcp", Port: 5432, Protocol: gwv1.TCPProtocolType}), nil, Grants{}, testSecrets)
 	if len(got.Listeners) != 0 || got.Statuses[0].Problems[0].Reason != gwv1.ListenerReasonUnsupportedProtocol {
 		t.Errorf("got %v, %v", got.Listeners, got.Statuses)
 	}
@@ -115,8 +115,8 @@ func TestOutputDoesNotDependOnInputOrder(t *testing.T) {
 		https("b", 443, "b.example.com", secret("y")),
 		{Name: "http", Port: 80, Protocol: gwv1.HTTPProtocolType},
 	}
-	first := Listeners(gateway(ls...), Grants{}, testSecrets).Listeners
-	reversed := Listeners(gateway(ls[2], ls[1], ls[0]), Grants{}, testSecrets).Listeners
+	first := Listeners(gateway(ls...), nil, Grants{}, testSecrets).Listeners
+	reversed := Listeners(gateway(ls[2], ls[1], ls[0]), nil, Grants{}, testSecrets).Listeners
 	assertListeners(t, reversed, first)
 }
 
