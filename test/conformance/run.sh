@@ -39,6 +39,9 @@ HTTPRouteRequestTimeout
 HTTPRouteBackendTimeout
 HTTPRouteRetryCodes
 HTTPRouteRetryConnectionError
+HTTPRouteRequestMirror
+HTTPRouteRequestMultipleMirrors
+HTTPRouteRequestPercentageMirror
 GRPCRouteNamedRouteRule
 GRPCRouteRequestHeaderModifier
 BackendTLSPolicy

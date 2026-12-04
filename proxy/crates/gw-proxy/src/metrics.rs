@@ -37,6 +37,9 @@ pub struct Metrics {
     pub rejected: Family<Counter>,
     /// TLS passthrough connections, by port and outcome.
     pub passthrough: Family<Counter>,
+    /// Request copies sent to mirror backends, by backend and result: "sent"
+    /// (response read), "error", or skipped as "overloaded" or "no_endpoint".
+    pub mirrors: Family<Counter>,
     /// Configuration updates from the controller, by result ("applied" or "refused").
     pub config_updates: Family<Counter>,
     /// When the last update was applied, in seconds since the epoch.
@@ -59,6 +62,7 @@ impl Metrics {
                 "counter",
             ),
             passthrough: Family::new("gw_tls_passthrough_connections_total", "TLS passthrough connections by outcome.", "counter"),
+            mirrors: Family::new("gw_mirror_requests_total", "Request copies sent to mirror backends.", "counter"),
             config_updates: Family::new("gw_config_updates_total", "Configuration updates from the controller.", "counter"),
             config_applied_at: Counter::default(),
         }
@@ -77,6 +81,7 @@ impl Metrics {
         self.response_bytes.render(&mut out);
         self.rejected.render(&mut out);
         self.passthrough.render(&mut out);
+        self.mirrors.render(&mut out);
         self.config_updates.render(&mut out);
         let (in_flight, max) = limit::state();
         gauge(&mut out, "gw_in_flight", "HTTP requests and TLS passthrough connections in progress.", in_flight);

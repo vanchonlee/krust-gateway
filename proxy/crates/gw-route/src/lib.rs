@@ -6,9 +6,10 @@
 //! [`Config::decide`] and the edits it returns cannot fail.
 //!
 //! Filters applied here: request and response header modifiers, URL rewrite
-//! and redirect, on rules and on backendRefs. ExternalAuth is not applied yet
-//! and must not be skipped, so a rule that uses it answers 500. RequestMirror
-//! and CORS are not applied yet and are skipped.
+//! and redirect, on rules and on backendRefs; for request mirrors, which
+//! mirror backends get a copy of a request (gw-proxy sends it). ExternalAuth
+//! is not applied yet and must not be skipped, so a rule that uses it answers
+//! 500. CORS is not applied yet and is skipped.
 
 pub mod attempts;
 mod passthrough;
@@ -25,7 +26,7 @@ use gw_model::v1alpha1::http_filter::Kind;
 use gw_model::v1alpha1::path_rewrite::Kind as RewriteKind;
 use gw_model::v1alpha1::{
     Backend, EndpointSet, HeaderModifier, HttpFilter, HttpRouteTable, HttpRule, PathMatchType, PathRewrite,
-    RequestRedirect, TlsRouteTable,
+    RequestMirror, RequestRedirect, TlsRouteTable,
 };
 use http::header::{HOST, LOCATION};
 use http::uri::PathAndQuery;
@@ -181,6 +182,7 @@ enum Filter {
     ResponseHeaders(HeaderEdit),
     Redirect(Redirect),
     Rewrite { host: Option<HeaderValue>, path: Option<Rewrite> },
+    Mirror(Mirror),
     /// A filter that is not applied yet and must not be skipped.
     FailClosed,
 }
@@ -190,6 +192,16 @@ struct HeaderEdit {
     set: Vec<(HeaderName, HeaderValue)>,
     add: Vec<(HeaderName, HeaderValue)>,
     remove: Vec<HeaderName>,
+}
+
+/// A RequestMirror filter, its Backend looked up when the config is built.
+#[derive(Debug)]
+struct Mirror {
+    /// None when the Backend has not been received: nothing to copy to,
+    /// which never changes what the client gets.
+    upstream: Option<Arc<Upstream>>,
+    /// Share of requests copied, numerator and denominator; None copies all.
+    fraction: Option<(u64, u64)>,
 }
 
 #[derive(Debug)]
@@ -214,7 +226,6 @@ impl Config {
         backends: impl IntoIterator<Item = Backend>,
         endpoints: impl IntoIterator<Item = EndpointSet>,
     ) -> Result<Self, BuildError> {
-        let router = Router::with_data(tables, |r| RuleActions::new(r).map(Arc::new))?;
         let mut sets: HashMap<String, EndpointSet> = endpoints.into_iter().map(|e| (e.name.clone(), e)).collect();
         let mut upstreams = HashMap::new();
         for backend in backends {
@@ -235,6 +246,7 @@ impl Config {
             let name = backend.name.clone();
             upstreams.insert(name, Arc::new(Upstream { backend, ready, fallback, next: AtomicUsize::new(0) }));
         }
+        let router = Router::with_data(tables, |r| RuleActions::new(r, &upstreams).map(Arc::new))?;
         Ok(Config { router, upstreams, tls: passthrough::Tables::default() })
     }
 
@@ -316,23 +328,35 @@ impl Forward {
         }
     }
 
+    /// The mirror backends that get a copy of this request: those of the
+    /// rule's and the backendRef's mirror filters that sample it. `random`
+    /// gives an independent random number per sampled filter.
+    pub fn mirrors(&self, mut random: impl FnMut() -> u64) -> Vec<Arc<Upstream>> {
+        self.filters()
+            .filter_map(|f| match f {
+                Filter::Mirror(m) => m.upstream.as_ref().filter(|_| m.samples(&mut random)).cloned(),
+                _ => None,
+            })
+            .collect()
+    }
+
     fn filters(&self) -> impl Iterator<Item = &Filter> {
         self.actions.filters.iter().chain(&self.actions.choices[self.choice].filters)
     }
 }
 
 impl RuleActions {
-    fn new(rule: &HttpRule) -> Result<Self, String> {
+    fn new(rule: &HttpRule, upstreams: &HashMap<String, Arc<Upstream>>) -> Result<Self, String> {
         let prefix = rule
             .r#match
             .as_ref()
             .and_then(|m| m.path.as_ref())
             .filter(|p| p.r#type() == PathMatchType::Prefix)
             .map(|p| p.value.trim_end_matches('/').to_string());
-        let filters = filters(&rule.filters, prefix.is_some())?;
+        let filters = filters(&rule.filters, prefix.is_some(), upstreams)?;
         let mut choices = Vec::new();
         for b in &rule.backends {
-            let filters = filters_of_backend(&b.filters, prefix.is_some())?;
+            let filters = filters_of_backend(&b.filters, prefix.is_some(), upstreams)?;
             let fail_closed = filters.iter().any(|f| matches!(f, Filter::FailClosed));
             choices.push(Choice {
                 backend: (!b.backend_name.is_empty() && !fail_closed).then(|| b.backend_name.clone()),
@@ -360,15 +384,19 @@ impl RuleActions {
     }
 }
 
-fn filters_of_backend(fs: &[HttpFilter], has_prefix: bool) -> Result<Vec<Filter>, String> {
-    let out = filters(fs, has_prefix)?;
+fn filters_of_backend(
+    fs: &[HttpFilter],
+    has_prefix: bool,
+    upstreams: &HashMap<String, Arc<Upstream>>,
+) -> Result<Vec<Filter>, String> {
+    let out = filters(fs, has_prefix, upstreams)?;
     if out.iter().any(|f| matches!(f, Filter::Redirect(_))) {
         return Err("a backendRef filter cannot redirect".into());
     }
     Ok(out)
 }
 
-fn filters(fs: &[HttpFilter], has_prefix: bool) -> Result<Vec<Filter>, String> {
+fn filters(fs: &[HttpFilter], has_prefix: bool, upstreams: &HashMap<String, Arc<Upstream>>) -> Result<Vec<Filter>, String> {
     let mut out = Vec::new();
     for f in fs {
         let Some(kind) = &f.kind else { return Err("filter without a kind".into()) };
@@ -380,10 +408,11 @@ fn filters(fs: &[HttpFilter], has_prefix: bool) -> Result<Vec<Filter>, String> {
                 host: if r.hostname.is_empty() { None } else { Some(header_value(&r.hostname)?) },
                 path: Rewrite::new(r.path.as_ref(), has_prefix)?,
             },
+            Kind::RequestMirror(m) => Filter::Mirror(Mirror::new(m, upstreams)?),
             Kind::ExternalAuth(_) => Filter::FailClosed,
-            // Not applied yet; skipping them does not let a request through
+            // Not applied yet; skipping it does not let a request through
             // that should be refused.
-            Kind::RequestMirror(_) | Kind::Cors(_) => continue,
+            Kind::Cors(_) => continue,
         });
     }
     Ok(out)
@@ -409,6 +438,22 @@ impl HeaderEdit {
         for n in &self.remove {
             h.remove_header(n);
         }
+    }
+}
+
+impl Mirror {
+    fn new(m: &RequestMirror, upstreams: &HashMap<String, Arc<Upstream>>) -> Result<Self, String> {
+        let fraction = match (m.numerator, m.denominator) {
+            (0, 0) => None,
+            (n, d) if d > 0 && n <= d => Some((u64::from(n), u64::from(d))),
+            (n, d) => return Err(format!("mirror fraction {n}/{d} is not valid")),
+        };
+        Ok(Mirror { upstream: upstreams.get(&m.backend_name).cloned(), fraction })
+    }
+
+    /// Whether this request is copied, each one independently.
+    fn samples(&self, random: &mut impl FnMut() -> u64) -> bool {
+        self.fraction.is_none_or(|(n, d)| random() % d < n)
     }
 }
 

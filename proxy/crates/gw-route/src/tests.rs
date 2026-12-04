@@ -213,6 +213,44 @@ fn request_and_response_edits() {
     assert_eq!(resp["x-resp"], "1");
 }
 
+fn mirror(backend: &str, numerator: u32, denominator: u32) -> HttpFilter {
+    HttpFilter { kind: Some(Kind::RequestMirror(RequestMirror { backend_name: backend.into(), numerator, denominator })) }
+}
+
+fn mirror_names(f: &Forward, random: u64) -> Vec<String> {
+    f.mirrors(|| random).iter().map(|u| u.backend.name.clone()).collect()
+}
+
+#[test]
+fn mirrors_of_rule_and_backend_ref() {
+    let mut b = to("web/a:80", 1);
+    b.filters = vec![mirror("web/b:80", 0, 0)];
+    // web/x:80 has no Backend yet: skipped, the request still goes through.
+    let c = config(vec![rule("/", vec![mirror("web/a:80", 0, 0), mirror("web/x:80", 0, 0)], vec![b])]);
+    let f = forwarded(c.decide(80, Scheme::Http, &req("/"), 0));
+    assert_eq!(f.upstream.backend.name, "web/a:80");
+    assert_eq!(mirror_names(&f, 0), ["web/a:80", "web/b:80"]);
+
+    let c = config(vec![rule("/", vec![], vec![to("web/a:80", 1)])]);
+    assert!(mirror_names(&forwarded(c.decide(80, Scheme::Http, &req("/"), 0)), 0).is_empty());
+}
+
+#[test]
+fn mirror_fraction_samples_each_request() {
+    let c = config(vec![rule("/", vec![mirror("web/b:80", 25, 50), mirror("web/a:80", 0, 100)], vec![to("web/a:80", 1)])]);
+    let f = forwarded(c.decide(80, Scheme::Http, &req("/"), 0));
+    let copied = (0..100).filter(|&r| !mirror_names(&f, r).is_empty()).count();
+    assert_eq!(copied, 50);
+    assert_eq!(mirror_names(&f, 24), ["web/b:80"]);
+    assert!(mirror_names(&f, 25).is_empty());
+
+    // Each sampled filter draws its own number.
+    let c = config(vec![rule("/", vec![mirror("web/a:80", 1, 2), mirror("web/b:80", 1, 2)], vec![to("web/a:80", 1)])]);
+    let f = forwarded(c.decide(80, Scheme::Http, &req("/"), 0));
+    let mut draws = [0, 1].into_iter();
+    assert_eq!(f.mirrors(|| draws.next().unwrap()).len(), 1);
+}
+
 #[test]
 fn external_auth_fails_closed() {
     let auth = HttpFilter { kind: Some(Kind::ExternalAuth(Default::default())) };
@@ -242,4 +280,8 @@ fn invalid_resources_are_rejected() {
     assert!(Config::new([table(vec![exact])], [], []).is_err());
 
     assert!(Config::new([], [backend("web/a:80")], [endpoints("web/a:80", &[("not-an-ip", true, true, false)])]).is_err());
+
+    for (n, d) in [(1, 0), (3, 2)] {
+        assert!(Config::new([table(vec![rule("/", vec![mirror("web/a:80", n, d)], vec![])])], [], []).is_err());
+    }
 }
