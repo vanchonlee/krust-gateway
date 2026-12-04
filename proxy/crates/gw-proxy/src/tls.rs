@@ -1,7 +1,8 @@
-//! Downstream TLS for HTTPS listeners. Certificates arrive over xDS and are
-//! chosen per handshake from the client's SNI, so a certificate change needs
-//! no restart. Client certificates (Gateway `spec.tls.frontend`) are asked
-//! for and checked per handshake too, against the port's CA bundle.
+//! Downstream TLS for HTTPS listeners and TLS listeners in terminate mode.
+//! Certificates arrive over xDS and are chosen per handshake from the
+//! client's SNI, so a certificate change needs no restart. Client
+//! certificates (Gateway `spec.tls.frontend`) are asked for and checked per
+//! handshake too, against the port's CA bundle.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -27,8 +28,8 @@ pub struct Loaded {
     key: PKey<Private>,
 }
 
-/// The certificates of every HTTPS port, in the listener's order, and the
-/// client certificate validation of the ports that have one.
+/// The certificates of every port that terminates TLS, in the listener's
+/// order, and the client certificate validation of the ports that have one.
 #[derive(Default)]
 pub struct CertStore {
     by_port: HashMap<u16, Vec<Arc<Loaded>>>,
@@ -116,7 +117,7 @@ fn wildcard_matches(pattern: &str, host: &str) -> bool {
     matches!(host.split_once('.'), Some((label, rest)) if !label.is_empty() && rest == suffix)
 }
 
-/// Supplies the certificate during the handshake of one HTTPS port.
+/// Supplies the certificate during the handshake of one HTTPS or TLS port.
 pub struct SniCerts {
     pub port: u16,
     pub store: Arc<ArcSwap<CertStore>>,

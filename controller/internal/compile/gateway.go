@@ -10,6 +10,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
 
@@ -25,6 +26,8 @@ type Input struct {
 	HTTPRoutes   []*gwv1.HTTPRoute
 	GRPCRoutes   []*gwv1.GRPCRoute
 	TLSRoutes    []*gwv1.TLSRoute
+	TCPRoutes    []*gwv1.TCPRoute
+	UDPRoutes    []*gwv1.UDPRoute
 	Services     map[types.NamespacedName]*corev1.Service
 	// NamespaceLabels holds the labels of every namespace, for
 	// allowedRoutes and allowedListeners namespace selectors.
@@ -44,6 +47,7 @@ type Output struct {
 	Listeners       []*gwv1alpha1.Listener
 	HTTPRouteTables []*gwv1alpha1.HttpRouteTable
 	TLSRouteTables  []*gwv1alpha1.TlsRouteTable
+	L4RouteTables   []*gwv1alpha1.L4RouteTable
 	Backends        []*gwv1alpha1.Backend
 	Certs           []*gwv1alpha1.Cert
 	// InsecureFrontend is true when some HTTPS port accepts clients without
@@ -55,12 +59,14 @@ type Output struct {
 	// ListenerSetStatuses has an entry for every ListenerSet whose
 	// parentRef names the Gateway.
 	ListenerSetStatuses map[types.NamespacedName]ListenerSetStatus
-	// HTTPRouteStatuses, GRPCRouteStatuses and TLSRouteStatuses have an
-	// entry for every route with at least one parentRef to the Gateway or
-	// to one of those ListenerSets.
+	// The route statuses have an entry for every route of their kind with
+	// at least one parentRef to the Gateway or to one of those
+	// ListenerSets.
 	HTTPRouteStatuses map[types.NamespacedName][]ParentStatus
 	GRPCRouteStatuses map[types.NamespacedName][]ParentStatus
 	TLSRouteStatuses  map[types.NamespacedName][]ParentStatus
+	TCPRouteStatuses  map[types.NamespacedName][]ParentStatus
+	UDPRouteStatuses  map[types.NamespacedName][]ParentStatus
 	// PolicyStatuses has the conditions, with this Gateway as ancestor, of
 	// every BackendTLSPolicy targeting a Service port its routes use.
 	PolicyStatuses map[types.NamespacedName][]PolicyCondition
@@ -81,11 +87,11 @@ type routeSource struct {
 	compile    func(*resolver) (compiled, []refProblem)
 }
 
-// compiled is a route's rules: HTTP rules for HTTPRoutes and GRPCRoutes, a
-// TLS rule for TLSRoutes.
+// compiled is a route's rules: HTTP rules for HTTPRoutes and GRPCRoutes,
+// one stream rule for TLSRoutes, TCPRoutes and UDPRoutes.
 type compiled struct {
-	http []ruleEntry
-	tls  *tlsRule
+	http   []ruleEntry
+	stream *streamRule
 }
 
 // routeSources lists the routes of every kind, oldest first, so everything
@@ -113,14 +119,16 @@ func routeSources(in Input) []routeSource {
 		})
 	}
 	for _, rt := range in.TLSRoutes {
-		out = append(out, routeSource{
-			kind: tlsRouteKind, key: types.NamespacedName{Namespace: rt.Namespace, Name: rt.Name},
-			created: rt.CreationTimestamp.Time, parentRefs: rt.Spec.ParentRefs, hostnames: rt.Spec.Hostnames,
-			compile: func(res *resolver) (compiled, []refProblem) {
-				r, problems := compileTLSRoute(rt, res)
-				return compiled{tls: r}, problems
-			},
-		})
+		out = append(out, streamSource(tlsRouteKind, gwv1alpha1.RouteKind_ROUTE_KIND_TLS_ROUTE, rt.ObjectMeta,
+			rt.Spec.CommonRouteSpec, rt.Spec.Hostnames, first(rt.Spec.Rules, func(r gwv1.TLSRouteRule) gwv1.TLSRouteRule { return r })))
+	}
+	for _, rt := range in.TCPRoutes {
+		out = append(out, streamSource(tcpRouteKind, gwv1alpha1.RouteKind_ROUTE_KIND_TCP_ROUTE, rt.ObjectMeta,
+			rt.Spec.CommonRouteSpec, nil, first(rt.Spec.Rules, func(r gwv1.TCPRouteRule) gwv1.TLSRouteRule { return gwv1.TLSRouteRule(r) })))
+	}
+	for _, rt := range in.UDPRoutes {
+		out = append(out, streamSource(udpRouteKind, gwv1alpha1.RouteKind_ROUTE_KIND_UDP_ROUTE, rt.ObjectMeta,
+			rt.Spec.CommonRouteSpec, nil, first(rt.Spec.Rules, func(r gwv1.UDPRouteRule) gwv1.TLSRouteRule { return gwv1.TLSRouteRule(r) })))
 	}
 	slices.SortFunc(out, func(a, b routeSource) int {
 		if c := a.created.Compare(b.created); c != 0 {
@@ -132,6 +140,30 @@ func routeSources(in Input) []routeSource {
 		return cmp.Compare(a.kind.kind, b.kind.kind)
 	})
 	return out
+}
+
+// streamSource is a TLSRoute, TCPRoute or UDPRoute, ready to compile.
+func streamSource(kind groupKind, refKind gwv1alpha1.RouteKind, meta metav1.ObjectMeta, spec gwv1.CommonRouteSpec,
+	hostnames []gwv1.Hostname, rule *gwv1.TLSRouteRule) routeSource {
+	key := types.NamespacedName{Namespace: meta.Namespace, Name: meta.Name}
+	created := meta.CreationTimestamp.Time
+	return routeSource{
+		kind: kind, key: key, created: created, parentRefs: spec.ParentRefs, hostnames: hostnames,
+		compile: func(res *resolver) (compiled, []refProblem) {
+			r, problems := compileStreamRoute(key, created, refKind, rule, res)
+			return compiled{stream: r}, problems
+		},
+	}
+}
+
+// first returns a route's first rule, the only one the API allows, as a
+// TLSRouteRule: TCPRoute and UDPRoute rules have the same fields.
+func first[R any](rules []R, conv func(R) gwv1.TLSRouteRule) *gwv1.TLSRouteRule {
+	if len(rules) == 0 {
+		return nil
+	}
+	r := conv(rules[0])
+	return &r
 }
 
 // RouteCondition is one route condition, as set on a RouteParentStatus.
@@ -171,6 +203,8 @@ func Compile(in Input) Output {
 		HTTPRouteStatuses:   map[types.NamespacedName][]ParentStatus{},
 		GRPCRouteStatuses:   map[types.NamespacedName][]ParentStatus{},
 		TLSRouteStatuses:    map[types.NamespacedName][]ParentStatus{},
+		TCPRouteStatuses:    map[types.NamespacedName][]ParentStatus{},
+		UDPRouteStatuses:    map[types.NamespacedName][]ParentStatus{},
 		PolicyStatuses:      map[types.NamespacedName][]PolicyCondition{},
 	}
 	// Routes may name the Gateway and every ListenerSet whose parentRef
@@ -190,10 +224,11 @@ func Compile(in Input) Output {
 
 	// Routes attach to every attachable listener and count there, but only
 	// served listeners get route tables: HTTP tables for HTTP and HTTPS
-	// listeners, TLS tables for TLS listeners.
+	// listeners, TLS tables for TLS listeners, L4 tables for TCP and UDP.
 	attachable := map[parentKey][]*listenerInfo{}
 	served := map[int]*listenerInfo{}
 	servedTLS := map[int]*listenerInfo{}
+	servedL4 := map[int]*listenerInfo{}
 	for _, info := range lres.merged {
 		if !info.status.Attachable {
 			continue
@@ -203,6 +238,8 @@ func Compile(in Input) Output {
 		case !info.status.Served:
 		case info.spec.Protocol == gwv1.TLSProtocolType:
 			servedTLS[info.index] = info
+		case info.spec.Protocol == gwv1.TCPProtocolType, info.spec.Protocol == gwv1.UDPProtocolType:
+			servedL4[info.index] = info
 		default:
 			served[info.index] = info
 		}
@@ -211,7 +248,7 @@ func Compile(in Input) Output {
 	backends := map[string]*gwv1alpha1.Backend{}
 	attached := map[int]map[routeKey]bool{}
 	var entries []tableEntry
-	var tlsEntries []tlsEntry
+	var tlsEntries, l4Entries []streamEntry
 	for _, rt := range routeSources(in) {
 		var refs []gwv1.ParentReference
 		for _, ref := range rt.parentRefs {
@@ -233,13 +270,13 @@ func Compile(in Input) Output {
 		})
 		resolved := resolvedRefs(unresolved)
 
-		statuses := out.HTTPRouteStatuses
-		switch rt.kind {
-		case grpcRouteKind:
-			statuses = out.GRPCRouteStatuses
-		case tlsRouteKind:
-			statuses = out.TLSRouteStatuses
-		}
+		statuses := map[groupKind]map[types.NamespacedName][]ParentStatus{
+			httpRouteKind: out.HTTPRouteStatuses,
+			grpcRouteKind: out.GRPCRouteStatuses,
+			tlsRouteKind:  out.TLSRouteStatuses,
+			tcpRouteKind:  out.TCPRouteStatuses,
+			udpRouteKind:  out.UDPRouteStatuses,
+		}[rt.kind]
 		info := routeInfo{kind: rt.kind, namespace: rt.key.Namespace, hostnames: rt.hostnames}
 		seen := map[[2]string]bool{}
 		for _, ref := range refs {
@@ -257,7 +294,7 @@ func Compile(in Input) Output {
 					attached[a.listener.index] = map[routeKey]bool{}
 				}
 				attached[a.listener.index][routeKey{rt.kind, rt.key}] = true
-				if served[a.listener.index] == nil && servedTLS[a.listener.index] == nil {
+				if served[a.listener.index] == nil && servedTLS[a.listener.index] == nil && servedL4[a.listener.index] == nil {
 					continue
 				}
 				for _, h := range a.hosts {
@@ -267,10 +304,13 @@ func Compile(in Input) Output {
 						continue
 					}
 					seen[k] = true
-					if rules.tls != nil {
-						tlsEntries = append(tlsEntries, tlsEntry{listener: a.listener, host: h, rule: rules.tls})
-					} else {
+					switch {
+					case rules.stream == nil:
 						entries = append(entries, tableEntry{listener: a.listener, host: h, rules: rules.http})
+					case rt.kind == tlsRouteKind:
+						tlsEntries = append(tlsEntries, streamEntry{listener: a.listener, host: h, rule: rules.stream})
+					default:
+						l4Entries = append(l4Entries, streamEntry{listener: a.listener, host: h, rule: rules.stream})
 					}
 				}
 			}
@@ -287,6 +327,7 @@ func Compile(in Input) Output {
 	}
 	out.HTTPRouteTables = httpTables(served, entries)
 	out.TLSRouteTables = tlsTables(servedTLS, tlsEntries)
+	out.L4RouteTables = l4Tables(servedL4, l4Entries)
 	for _, name := range slices.Sorted(maps.Keys(backends)) {
 		out.Backends = append(out.Backends, backends[name])
 	}

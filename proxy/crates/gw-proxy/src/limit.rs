@@ -1,11 +1,11 @@
-//! The in-flight limit: how many HTTP requests and TLS passthrough
-//! connections the process works on at once, across every port.
+//! The in-flight limit: how many HTTP requests, TLS and TCP connections and
+//! UDP sessions the process works on at once, across every port.
 //!
 //! Each one costs memory for as long as it lasts: buffers in the proxy and
 //! socket buffers in the kernel, which count against the container's memory
 //! limit too. Without a limit, more load than the CPU can serve piles up
 //! requests until the container is killed for memory. With it, the excess
-//! gets 503 at once (a passthrough connection is closed), clients can retry
+//! gets 503 at once (a connection is closed, a datagram dropped), clients can retry
 //! elsewhere, and the requests already admitted finish at normal latency.
 //!
 //! `GW_MAX_IN_FLIGHT` sets the limit; 0 means none. The default is the

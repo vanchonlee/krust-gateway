@@ -23,6 +23,8 @@ import (
 type Kinds struct {
 	GRPCRoute bool
 	TLSRoute  bool
+	TCPRoute  bool
+	UDPRoute  bool
 	// ListenerSet also brings status.attachedListenerSets on Gateways,
 	// which older Gateway CRDs do not have.
 	ListenerSet bool
@@ -66,6 +68,8 @@ func DetectKinds(d discovery.DiscoveryInterface) (Kinds, error) {
 		GRPCRoute:        slices.Contains(v1, "grpcroutes"),
 		TLSRoute:         slices.Contains(v1, "tlsroutes"),
 		ListenerSet:      slices.Contains(v1, "listenersets"),
+		TCPRoute:         slices.Contains(v1, "tcproutes"),
+		UDPRoute:         slices.Contains(v1, "udproutes"),
 		BackendTLSPolicy: slices.Contains(v1, "backendtlspolicies"),
 	}
 	if slices.Contains(v1, "referencegrants") {
@@ -94,6 +98,12 @@ func (k Kinds) watched() []client.Object {
 	}
 	if k.ListenerSet {
 		objs = append(objs, &gwv1.ListenerSet{})
+	}
+	if k.TCPRoute {
+		objs = append(objs, &gwv1.TCPRoute{})
+	}
+	if k.UDPRoute {
+		objs = append(objs, &gwv1.UDPRoute{})
 	}
 	if rg := k.referenceGrant(); rg != nil {
 		objs = append(objs, rg)
@@ -167,6 +177,12 @@ func (k Kinds) CacheOptions(gatewayNamespaces, backendNamespaces []string) cache
 	}
 	if k.ListenerSet {
 		opts.ByObject[&gwv1.ListenerSet{}] = cache.ByObject{Namespaces: gw}
+	}
+	if k.TCPRoute {
+		opts.ByObject[&gwv1.TCPRoute{}] = cache.ByObject{Namespaces: gw}
+	}
+	if k.UDPRoute {
+		opts.ByObject[&gwv1.UDPRoute{}] = cache.ByObject{Namespaces: gw}
 	}
 	return opts
 }

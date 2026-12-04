@@ -80,6 +80,10 @@ func loadStatic(paths []string) (*world, error) {
 				w.in.GRPCRoutes = append(w.in.GRPCRoutes, o)
 			case *gwv1.TLSRoute:
 				w.in.TLSRoutes = append(w.in.TLSRoutes, o)
+			case *gwv1.TCPRoute:
+				w.in.TCPRoutes = append(w.in.TCPRoutes, o)
+			case *gwv1.UDPRoute:
+				w.in.UDPRoutes = append(w.in.UDPRoutes, o)
 			case *gwv1.BackendTLSPolicy:
 				w.in.BackendTLSPolicies = append(w.in.BackendTLSPolicies, o)
 			case *corev1.ConfigMap:
@@ -146,6 +150,7 @@ func logStatus(node string, out compile.Output) {
 	}
 	for kind, statuses := range map[string]map[k8stypes.NamespacedName][]compile.ParentStatus{
 		"HTTPRoute": out.HTTPRouteStatuses, "GRPCRoute": out.GRPCRouteStatuses, "TLSRoute": out.TLSRouteStatuses,
+		"TCPRoute": out.TCPRouteStatuses, "UDPRoute": out.UDPRouteStatuses,
 	} {
 		for route, parents := range statuses {
 			for _, p := range parents {

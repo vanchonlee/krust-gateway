@@ -111,3 +111,15 @@ func TestInsecureXDSGivesNoToken(t *testing.T) {
 		t.Errorf("serviceAccountName %q", spec.ServiceAccountName)
 	}
 }
+
+func TestL4ListenersGetTheirProtocols(t *testing.T) {
+	udp := &gwv1alpha1.Listener{Name: "53", Port: 53, Protocol: gwv1alpha1.Protocol_PROTOCOL_UDP}
+	tcp := &gwv1alpha1.Listener{Name: "5432", Port: 5432, Protocol: gwv1alpha1.Protocol_PROTOCOL_TCP}
+	tls := &gwv1alpha1.Listener{Name: "8443", Port: 8443, Protocol: gwv1alpha1.Protocol_PROTOCOL_TLS}
+	if got := listenArg([]*gwv1alpha1.Listener{udp, tcp, tls}); got != "53/udp,5432/tcp,8443/tls" {
+		t.Errorf("GW_LISTEN_PORTS %q", got)
+	}
+	if portProtocol(udp) != corev1.ProtocolUDP || portProtocol(tcp) != corev1.ProtocolTCP {
+		t.Error("port protocols")
+	}
+}

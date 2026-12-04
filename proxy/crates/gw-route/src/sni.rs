@@ -1,6 +1,7 @@
-//! Reads the server name (SNI) from a TLS ClientHello without terminating
-//! TLS, for passthrough routing. Only the bytes the client sent first are
-//! parsed; they are then forwarded unchanged.
+//! Reads the server name (SNI) from a TLS ClientHello before any handshake,
+//! to route TLS ports. Only the bytes the client sent first are parsed; they
+//! are then forwarded unchanged (passthrough) or handed to the handshake
+//! (terminate).
 
 /// The outcome of parsing the start of a TLS connection.
 #[derive(Debug, PartialEq, Eq)]

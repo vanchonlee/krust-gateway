@@ -95,6 +95,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 	var routes gwv1.HTTPRouteList
 	var grpcRoutes gwv1.GRPCRouteList
 	var tlsRoutes gwv1.TLSRouteList
+	var tcpRoutes gwv1.TCPRouteList
+	var udpRoutes gwv1.UDPRouteList
 	var grants gwv1.ReferenceGrantList
 	var grantsBeta gwv1beta1.ReferenceGrantList
 	var services corev1.ServiceList
@@ -115,6 +117,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 	}
 	if r.Kinds.ListenerSet {
 		lists = append(lists, &listenerSets)
+	}
+	if r.Kinds.TCPRoute {
+		lists = append(lists, &tcpRoutes)
+	}
+	if r.Kinds.UDPRoute {
+		lists = append(lists, &udpRoutes)
 	}
 	switch r.Kinds.ReferenceGrant {
 	case "v1":
@@ -162,6 +170,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 	for i := range tlsRoutes.Items {
 		in.TLSRoutes = append(in.TLSRoutes, &tlsRoutes.Items[i])
 	}
+	for i := range tcpRoutes.Items {
+		in.TCPRoutes = append(in.TCPRoutes, &tcpRoutes.Items[i])
+	}
+	for i := range udpRoutes.Items {
+		in.UDPRoutes = append(in.UDPRoutes, &udpRoutes.Items[i])
+	}
 	for i := range grants.Items {
 		in.ReferenceGrants = append(in.ReferenceGrants, &grants.Items[i])
 	}
@@ -180,6 +194,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 	routeStatus := map[types.NamespacedName][]compile.ParentStatus{}
 	grpcRouteStatus := map[types.NamespacedName][]compile.ParentStatus{}
 	tlsRouteStatus := map[types.NamespacedName][]compile.ParentStatus{}
+	tcpRouteStatus := map[types.NamespacedName][]compile.ParentStatus{}
+	udpRouteStatus := map[types.NamespacedName][]compile.ParentStatus{}
 	policyStatus := map[types.NamespacedName][]policyAncestor{}
 	setStatus := map[types.NamespacedName]listenerSetResult{}
 	var errs []error
@@ -204,6 +220,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 		}
 		for k, v := range out.TLSRouteStatuses {
 			tlsRouteStatus[k] = append(tlsRouteStatus[k], v...)
+		}
+		for k, v := range out.TCPRouteStatuses {
+			tcpRouteStatus[k] = append(tcpRouteStatus[k], v...)
+		}
+		for k, v := range out.UDPRouteStatuses {
+			udpRouteStatus[k] = append(udpRouteStatus[k], v...)
 		}
 		for k, v := range out.PolicyStatuses {
 			policyStatus[k] = append(policyStatus[k], policyAncestor{gateway: gw, conditions: v})
@@ -266,6 +288,18 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 		rt := tlsRoutes.Items[i].DeepCopy()
 		if err := r.writeRouteStatus(ctx, rt, &rt.Status.RouteStatus, tlsRouteStatus, &requeue); err != nil {
 			errs = append(errs, fmt.Errorf("tlsroute %s/%s status: %w", rt.Namespace, rt.Name, err))
+		}
+	}
+	for i := range tcpRoutes.Items {
+		rt := tcpRoutes.Items[i].DeepCopy()
+		if err := r.writeRouteStatus(ctx, rt, &rt.Status.RouteStatus, tcpRouteStatus, &requeue); err != nil {
+			errs = append(errs, fmt.Errorf("tcproute %s/%s status: %w", rt.Namespace, rt.Name, err))
+		}
+	}
+	for i := range udpRoutes.Items {
+		rt := udpRoutes.Items[i].DeepCopy()
+		if err := r.writeRouteStatus(ctx, rt, &rt.Status.RouteStatus, udpRouteStatus, &requeue); err != nil {
+			errs = append(errs, fmt.Errorf("udproute %s/%s status: %w", rt.Namespace, rt.Name, err))
 		}
 	}
 	for i := range policies.Items {

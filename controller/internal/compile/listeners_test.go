@@ -103,7 +103,7 @@ func TestCertificateRefsOutsideTheNamespaceAreRefused(t *testing.T) {
 }
 
 func TestUnsupportedProtocolsAreReported(t *testing.T) {
-	got := Listeners(gateway(gwv1.Listener{Name: "tcp", Port: 5432, Protocol: gwv1.TCPProtocolType}), nil, Grants{}, testSecrets)
+	got := Listeners(gateway(gwv1.Listener{Name: "custom", Port: 5432, Protocol: "example.com/custom"}), nil, Grants{}, testSecrets)
 	if len(got.Listeners) != 0 || got.Statuses[0].Problems[0].Reason != gwv1.ListenerReasonUnsupportedProtocol {
 		t.Errorf("got %v, %v", got.Listeners, got.Statuses)
 	}

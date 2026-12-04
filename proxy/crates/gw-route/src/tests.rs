@@ -316,3 +316,31 @@ fn cors_preflight_is_answered_and_actual_requests_get_headers() {
     f.edit_response(&mut resp);
     assert_eq!(resp.get(ACCESS_CONTROL_ALLOW_ORIGIN).unwrap(), "https://www.foo.com");
 }
+
+#[test]
+fn stream_routes_resolve_to_upstreams() {
+    let c = config(vec![])
+        .with_tls([TlsRouteTable {
+            name: "443/*".into(),
+            port: 443,
+            hostname: "*".into(),
+            mode: TlsMode::Terminate.into(),
+            backends: vec![to("web/a:80", 1)],
+            ..Default::default()
+        }])
+        .and_then(|c| {
+            c.with_l4([L4RouteTable {
+                name: "53".into(),
+                port: 53,
+                protocol: Protocol::Udp.into(),
+                backends: vec![to("web/b:80", 1), to("web/unknown:53", 1)],
+                ..Default::default()
+            }])
+        })
+        .unwrap();
+    let (mode, up) = c.tls_route(443, Some("a.example"), 0).unwrap();
+    assert_eq!((mode, up.backend.name.as_str()), (TlsMode::Terminate, "web/a:80"));
+    assert_eq!(c.l4_route(53, Protocol::Udp, 0).map(|u| u.backend.name.clone()).as_deref(), Some("web/b:80"));
+    assert!(c.l4_route(53, Protocol::Udp, 1).is_none(), "a Backend not received yet");
+    assert!(c.l4_route(53, Protocol::Tcp, 0).is_none());
+}

@@ -1,4 +1,5 @@
-"""Answers every request with its method, path and headers as plain text.
+"""Answers every request with its method, path and headers as plain text,
+and every UDP datagram to the same port number with "echo: " and the datagram.
 
 Query parameters for timeout and retry tests:
   delay=<ms>                 wait before answering
@@ -11,6 +12,7 @@ message is sent back as received.
 import base64
 import hashlib
 import struct
+import socket
 import sys
 import threading
 import time
@@ -70,6 +72,14 @@ class Echo(BaseHTTPRequestHandler):
         pass
 
 
+def udp_echo(port):
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.bind(("127.0.0.1", port))
+    while True:
+        data, client = s.recvfrom(65535)
+        s.sendto(b"echo: " + data, client)
+
+
 def frame(opcode, data, mask=b""):
     """One final WebSocket frame; clients must mask, servers must not."""
     n = len(data)
@@ -80,4 +90,5 @@ def frame(opcode, data, mask=b""):
 
 
 if __name__ == "__main__":
+    threading.Thread(target=udp_echo, args=(int(sys.argv[1]),), daemon=True).start()
     ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), Echo).serve_forever()

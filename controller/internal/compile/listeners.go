@@ -83,13 +83,25 @@ func (s ListenerSetStatus) Accepted() bool {
 	return s.Rejected == "" && slices.ContainsFunc(s.Listeners, func(l ListenerStatus) bool { return l.Served })
 }
 
-// supported lists the protocols the proxy serves today. TLS listeners are
-// served in Passthrough mode only. TCP and UDP exist in the API but are
-// reported as unsupported until the proxy implements them.
+// supported lists the protocols the proxy serves.
 var supported = map[gwv1.ProtocolType]gwv1alpha1.Protocol{
 	gwv1.HTTPProtocolType:  gwv1alpha1.Protocol_PROTOCOL_HTTP,
 	gwv1.HTTPSProtocolType: gwv1alpha1.Protocol_PROTOCOL_HTTPS,
 	gwv1.TLSProtocolType:   gwv1alpha1.Protocol_PROTOCOL_TLS,
+	gwv1.TCPProtocolType:   gwv1alpha1.Protocol_PROTOCOL_TCP,
+	gwv1.UDPProtocolType:   gwv1alpha1.Protocol_PROTOCOL_UDP,
+}
+
+// terminates reports whether the proxy terminates TLS for a listener:
+// HTTPS, and TLS listeners in mode Terminate, the default.
+func terminates(l *gwv1.Listener) bool {
+	switch l.Protocol {
+	case gwv1.HTTPSProtocolType:
+		return true
+	case gwv1.TLSProtocolType:
+		return l.TLS == nil || l.TLS.Mode == nil || *l.TLS.Mode == gwv1.TLSModeTerminate
+	}
+	return false
 }
 
 type candidate struct {
@@ -97,7 +109,9 @@ type candidate struct {
 	port     uint32
 	protocol gwv1alpha1.Protocol
 	hostname string
-	certs    []string
+	// terminates is set when the listener needs certificates to be served.
+	terminates bool
+	certs      []string
 	// validation is the client certificate validation of an HTTPS listener.
 	validation *gwv1alpha1.ClientValidation
 }
@@ -230,7 +244,7 @@ func (m *merger) add(parent parentKey, specs []gwv1.Listener, statuses []Listene
 			continue
 		}
 		c.st.Attachable = true
-		c.st.Served = c.protocol != gwv1alpha1.Protocol_PROTOCOL_HTTPS || len(c.certs) > 0
+		c.st.Served = !c.terminates || len(c.certs) > 0
 		m.accepted = append(m.accepted, c)
 	}
 }
@@ -278,19 +292,8 @@ func (m *merger) candidate(parent parentKey, l *gwv1.Listener, st *ListenerStatu
 	if l.Hostname != nil {
 		c.hostname = string(*l.Hostname)
 	}
-	if proto == gwv1alpha1.Protocol_PROTOCOL_TLS {
-		// Terminate is the default mode. The proxy only splices
-		// passthrough connections today.
-		if l.TLS == nil || l.TLS.Mode == nil || *l.TLS.Mode != gwv1.TLSModePassthrough {
-			st.Problems = append(st.Problems, Problem{
-				Condition: gwv1.ListenerConditionAccepted,
-				Reason:    gwv1.ListenerReasonUnsupportedValue,
-				Message:   "TLS listeners support only mode Passthrough",
-			})
-			return candidate{}, false
-		}
-	}
-	if proto == gwv1alpha1.Protocol_PROTOCOL_HTTPS {
+	if terminates(l) {
+		c.terminates = true
 		var found []*gwv1alpha1.Cert
 		found, st.Problems = listenerCerts(parent, l.TLS, m.grants, m.secrets, st.Problems)
 		if slices.ContainsFunc(st.Problems, func(p Problem) bool { return p.Condition == gwv1.ListenerConditionAccepted }) {
@@ -300,6 +303,8 @@ func (m *merger) candidate(parent parentKey, l *gwv1.Listener, st *ListenerStatu
 			m.certs[cert.Name] = cert
 			c.certs = append(c.certs, cert.Name)
 		}
+	}
+	if proto == gwv1alpha1.Protocol_PROTOCOL_HTTPS {
 		if v := m.frontend.forPort(l.Port); v != nil {
 			st.Problems = append(st.Problems, v.problems...)
 			if v.validation == nil {
@@ -311,8 +316,8 @@ func (m *merger) candidate(parent parentKey, l *gwv1.Listener, st *ListenerStatu
 	return c, true
 }
 
-// listenerCerts returns the certificates a listener may serve, named
-// "<namespace>/<secret>", and adds a problem for every reference that does
+// listenerCerts returns the certificates a terminating listener may serve,
+// named "<namespace>/<secret>", and adds a problem for every reference that does
 // not resolve to a usable certificate. parent is the Gateway or ListenerSet
 // defining the listener.
 func listenerCerts(parent parentKey, cfg *gwv1.ListenerTLSConfig, grants Grants,
@@ -328,7 +333,7 @@ func listenerCerts(parent parentKey, cfg *gwv1.ListenerTLSConfig, grants Grants,
 		return nil, append(problems, Problem{
 			Condition: gwv1.ListenerConditionResolvedRefs,
 			Reason:    gwv1.ListenerReasonInvalidCertificateRef,
-			Message:   "HTTPS listener has no certificateRefs",
+			Message:   "listener terminates TLS but has no certificateRefs",
 		})
 	}
 	invalid := func(reason gwv1.ListenerConditionReason, format string, args ...any) {

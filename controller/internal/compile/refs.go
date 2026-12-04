@@ -18,6 +18,8 @@ var (
 	httpRouteKind   = groupKind{gwv1.GroupName, "HTTPRoute"}
 	grpcRouteKind   = groupKind{gwv1.GroupName, "GRPCRoute"}
 	tlsRouteKind    = groupKind{gwv1.GroupName, "TLSRoute"}
+	tcpRouteKind    = groupKind{gwv1.GroupName, "TCPRoute"}
+	udpRouteKind    = groupKind{gwv1.GroupName, "UDPRoute"}
 	serviceKind     = groupKind{"", "Service"}
 	secretKind      = groupKind{"", "Secret"}
 )

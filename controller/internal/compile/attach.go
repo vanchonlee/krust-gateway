@@ -53,11 +53,11 @@ type routeInfo struct {
 // defaultKinds lists the route kinds a listener accepts when its
 // allowedRoutes.kinds is empty, and the only kinds it may accept at all.
 var defaultKinds = map[gwv1.ProtocolType][]groupKind{
-	gwv1.HTTPProtocolType:  {httpRouteKind, {gwv1.GroupName, "GRPCRoute"}},
-	gwv1.HTTPSProtocolType: {httpRouteKind, {gwv1.GroupName, "GRPCRoute"}},
+	gwv1.HTTPProtocolType:  {httpRouteKind, grpcRouteKind},
+	gwv1.HTTPSProtocolType: {httpRouteKind, grpcRouteKind},
 	gwv1.TLSProtocolType:   {tlsRouteKind},
-	gwv1.TCPProtocolType:   {{gwv1.GroupName, "TCPRoute"}},
-	gwv1.UDPProtocolType:   {{gwv1.GroupName, "UDPRoute"}},
+	gwv1.TCPProtocolType:   {tcpRouteKind},
+	gwv1.UDPProtocolType:   {udpRouteKind},
 }
 
 // parentOf returns the Gateway or ListenerSet a parentRef names.
