@@ -41,6 +41,8 @@ type Reconciler struct {
 	XDSAddress string
 	// Kinds are the Gateway API kinds the cluster serves (DetectKinds).
 	Kinds Kinds
+	// ProxyReplicas is the number of proxy pods of each Gateway.
+	ProxyReplicas int32
 	// ProxyResources and ProxyNodeSelector go on every proxy pod.
 	ProxyResources    corev1.ResourceRequirements
 	ProxyNodeSelector map[string]string

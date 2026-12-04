@@ -6,6 +6,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	policyv1 "k8s.io/api/policy/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -34,6 +35,7 @@ func provisioned(t *testing.T, ca []byte) (*corev1.ServiceAccount, *appsv1.Deplo
 		XDSAudience: "gw-xds",
 
 		ProxyPullSecrets: []string{"ghcr"},
+		ProxyReplicas:    2,
 	}
 	listeners := []*gwv1alpha1.Listener{{Name: "http", Port: 80, Protocol: gwv1alpha1.Protocol_PROTOCOL_HTTP}}
 	dep, _, err := r.provision(context.Background(), gw, listeners, nil)
@@ -121,5 +123,60 @@ func TestL4ListenersGetTheirProtocols(t *testing.T) {
 	}
 	if portProtocol(udp) != corev1.ProtocolUDP || portProtocol(tcp) != corev1.ProtocolTCP {
 		t.Error("port protocols")
+	}
+}
+
+func TestProxiesSurviveRolloutsAndDisruptions(t *testing.T) {
+	_, dep := provisioned(t, nil)
+	if *dep.Spec.Replicas != 2 {
+		t.Errorf("replicas %d", *dep.Spec.Replicas)
+	}
+	ru := dep.Spec.Strategy.RollingUpdate
+	if ru == nil || ru.MaxUnavailable.IntValue() != 0 || ru.MaxSurge.IntValue() != 1 {
+		t.Errorf("rollout %+v: must never lower the serving proxies", ru)
+	}
+	spec := dep.Spec.Template.Spec
+	if *spec.TerminationGracePeriodSeconds <= proxyDrainSeconds+proxyGraceSeconds {
+		t.Errorf("termination grace %d leaves no room for drain and grace", *spec.TerminationGracePeriodSeconds)
+	}
+	c := spec.Containers[0]
+	if v, _ := env(c, "GW_DRAIN_SECONDS"); v != "5" {
+		t.Errorf("GW_DRAIN_SECONDS %q", v)
+	}
+	if v, _ := env(c, "GW_GRACE_SECONDS"); v != "15" {
+		t.Errorf("GW_GRACE_SECONDS %q", v)
+	}
+	if len(spec.TopologySpreadConstraints) != 2 || spec.TopologySpreadConstraints[0].WhenUnsatisfiable != corev1.ScheduleAnyway {
+		t.Errorf("spread %+v", spec.TopologySpreadConstraints)
+	}
+}
+
+func TestEachGatewayGetsAPodDisruptionBudget(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := gwv1.Install(scheme); err != nil {
+		t.Fatal(err)
+	}
+	gw := &gwv1.Gateway{ObjectMeta: metav1.ObjectMeta{Namespace: "web", Name: "edge", UID: "uid-1"}}
+	r := &Reconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(gw).Build(), ProxyImage: "proxy:test"}
+	listeners := []*gwv1alpha1.Listener{{Name: "http", Port: 80, Protocol: gwv1alpha1.Protocol_PROTOCOL_HTTP}}
+	dep, _, err := r.provision(context.Background(), gw, listeners, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *dep.Spec.Replicas != 1 {
+		t.Errorf("replicas unset: want 1, got %d", *dep.Spec.Replicas)
+	}
+	var pdb policyv1.PodDisruptionBudget
+	if err := r.Get(context.Background(), types.NamespacedName{Namespace: "web", Name: "pingora-edge"}, &pdb); err != nil {
+		t.Fatal(err)
+	}
+	if pdb.Spec.MaxUnavailable.IntValue() != 1 || pdb.Spec.Selector.MatchLabels[gatewayLabel] != "edge" {
+		t.Errorf("pdb %+v", pdb.Spec)
+	}
+	if len(pdb.OwnerReferences) != 1 || pdb.OwnerReferences[0].Name != "edge" {
+		t.Errorf("pdb owners %v", pdb.OwnerReferences)
 	}
 }

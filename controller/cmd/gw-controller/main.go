@@ -70,6 +70,7 @@ type options struct {
 	xdsCASecret      string
 	xdsAudience      string
 	namespace        string
+	proxyReplicas    int
 }
 
 func main() {
@@ -90,6 +91,7 @@ func main() {
 	flag.StringVar(&o.backendNS, "backend-namespaces", "", "with -gateway-namespaces, more namespaces whose Services routes may send to (with a ReferenceGrant)")
 	flag.StringVar(&o.proxyCPU, "proxy-cpu", "", "CPU request and limit of proxy pods, e.g. 2; empty sets none")
 	flag.StringVar(&o.proxyMemory, "proxy-memory", "", "memory request and limit of proxy pods, e.g. 512Mi; empty sets none")
+	flag.IntVar(&o.proxyReplicas, "proxy-replicas", 2, "proxy pods per Gateway")
 	flag.StringVar(&o.proxyNodes, "proxy-node-selector", "", "node selector of proxy pods, as comma-separated key=value pairs")
 	flag.Parse()
 	if *showVersion {
@@ -212,6 +214,7 @@ func run(o options) error {
 		XDSAddress:     o.xdsAddress,
 		Kinds:          kinds,
 
+		ProxyReplicas:     int32(min(max(o.proxyReplicas, 1), 100)),
 		ProxyResources:    resources,
 		ProxyNodeSelector: nodeSelector,
 		ProxyPullSecrets:  splitList(o.proxyPullSecrets),

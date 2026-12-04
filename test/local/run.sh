@@ -26,7 +26,8 @@ python3 test/local/echo.py 9001 & pids+=($!)
 openssl s_server -quiet -www -accept 9443 -cert "$tmp/cert.pem" -key "$tmp/key.pem" >/dev/null 2>&1 & pids+=($!)
 bin/gw-controller -xds-listen 127.0.0.1:18000 -static "test/local/edge.yaml,$tmp/secret.yaml" 2>/tmp/gw-controller.log & pids+=($!)
 GW_NODE_ID=web/edge GW_XDS_ADDRESS=http://127.0.0.1:18000 GW_LISTEN_PORTS=8080,8443/https,8444/tls,8445/https,8446/tcp,8447/udp RUST_LOG=info \
-  proxy/target/debug/gw-proxy 2>/tmp/gw-proxy.log & pids+=($!)
+  GW_DRAIN_SECONDS=2 GW_GRACE_SECONDS=1 proxy/target/debug/gw-proxy 2>/tmp/gw-proxy.log & pids+=($!)
+proxy_pid=$!
 
 # Ready once a request goes through to the echo backend.
 for _ in $(seq 50); do
@@ -103,4 +104,13 @@ check "backend tls: certificate not for the hostname: 502" "502" "$(code /btls/w
 check "backend tls: subjectAltNames match instead of the hostname" "200" "$(code /btls/san)"
 check "backend tls: subjectAltNames not on the certificate: 502, even though the hostname is" "502" "$(code /btls/san-mismatch)"
 check "backend tls: unresolved CA ConfigMap: 500, nothing sent" "500" "$(code /btls/bad-ca)"
+
+# Last: shutting down. After SIGTERM the proxy still takes new connections
+# for GW_DRAIN_SECONDS, then closes its listeners and exits.
+kill -TERM "$proxy_pid"
+sleep 0.5
+check "shutdown: new requests served during the drain after SIGTERM" "200" "$(code /v1/users)"
+for _ in $(seq 40); do kill -0 "$proxy_pid" 2>/dev/null || break; sleep 0.5; done
+check "shutdown: listeners closed and the proxy exited after drain and grace" "exited 000" \
+  "$(kill -0 "$proxy_pid" 2>/dev/null && echo running || echo exited) $(code /v1/users)"
 exit $fail

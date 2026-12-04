@@ -44,11 +44,15 @@
 //!   uses that port.
 //! - `GW_ACCESS_LOG`: "off" turns off the JSON access log on stdout (see
 //!   `access_log`).
+//! - `GW_DRAIN_SECONDS`, `GW_GRACE_SECONDS`: after SIGTERM, how long new
+//!   connections are still accepted, then how long requests in flight get
+//!   once the listeners are closed; default 5 and 15 (see `shutdown`).
 
 mod access_log;
 mod limit;
 mod metrics;
 mod mirror;
+mod shutdown;
 mod stream;
 mod tls;
 mod udp;
@@ -559,6 +563,9 @@ fn main() {
         .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()))
         .max(1);
     let threads = conf.threads;
+    let drain = shutdown::seconds(env("GW_DRAIN_SECONDS"), "GW_DRAIN_SECONDS", shutdown::DEFAULT_DRAIN);
+    let grace = shutdown::seconds(env("GW_GRACE_SECONDS"), "GW_GRACE_SECONDS", shutdown::DEFAULT_GRACE);
+    shutdown::configure(conf, grace);
     server.bootstrap();
 
     let max_in_flight = match env("GW_MAX_IN_FLIGHT") {
@@ -642,8 +649,14 @@ fn main() {
     info!("waiting for the first configuration from {endpoint}");
     wait_for_first_snapshot(first_rx);
     let max = if max_in_flight == 0 { "no limit".to_string() } else { max_in_flight.to_string() };
-    info!("gw-proxy listening on ports {ports:?}, {threads} threads each; in flight: {max}; metrics port: {metrics_port}");
-    server.run_forever();
+    info!(
+        "gw-proxy listening on ports {ports:?}, {threads} threads each; in flight: {max}; metrics port: {metrics_port}; \
+         on SIGTERM: drain {}s, grace {}s",
+        drain.as_secs(),
+        grace.as_secs()
+    );
+    server.run(pingora::server::RunArgs { shutdown_signal: Box::new(shutdown::Draining { drain }) });
+    info!("gw-proxy stopped");
 }
 
 /// Classifies an attempt's error for the retry policy.

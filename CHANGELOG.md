@@ -4,6 +4,18 @@ All notable changes are listed here. The project follows
 [Semantic Versioning](https://semver.org/); before 1.0, minor versions may
 break the contract or flags.
 
+## Unreleased
+
+- Proxies of each Gateway run 2 replicas by default (`-proxy-replicas`,
+  chart value `proxy.replicas`), with a PodDisruptionBudget (one pod at a
+  time), rollouts that start a new pod before stopping an old one, and
+  topology spread over nodes and zones. The controller needs RBAC for
+  `policy/poddisruptionbudgets` (in the chart).
+- The proxy shuts down without refusing connections: after SIGTERM it keeps
+  accepting for `GW_DRAIN_SECONDS` (5), then gives requests in flight
+  `GW_GRACE_SECONDS` (15); it used to close its listeners at once and wait
+  up to 300 s. Proxy pods get terminationGracePeriodSeconds 30.
+
 ## v0.2.0 (2026-12-04)
 
 Gateway API v1.7.0 conformance on kind, profiles `GATEWAY-HTTP`,

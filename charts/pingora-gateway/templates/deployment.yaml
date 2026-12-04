@@ -54,6 +54,7 @@ spec:
         {{- with .Values.proxy.imagePullSecrets }}
         - -proxy-image-pull-secrets={{ join "," . }}
         {{- end }}
+        - -proxy-replicas={{ .Values.proxy.replicas }}
         {{- with .Values.proxy.cpu }}
         - -proxy-cpu={{ . }}
         {{- end }}

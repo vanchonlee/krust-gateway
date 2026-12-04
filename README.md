@@ -142,8 +142,15 @@ Controller flags (`gw-controller -h` lists them all; the chart sets them from it
 | `-proxy-image-pull-secrets` | none | imagePullSecrets of proxy pods. |
 | `-xds-address` | `https://pingora-gateway-controller.pingora-gateway-system:18000` | How proxies reach the controller. |
 | `-gateway-namespaces`, `-backend-namespaces` | all | Limit what is watched, so RBAC can be Roles. |
+| `-proxy-replicas` | 2 | Proxy pods per Gateway. |
 | `-proxy-cpu`, `-proxy-memory`, `-proxy-node-selector` | none | Proxy pod resources and placement. |
 | `-xds-insecure` | false | Plaintext xDS without token checks; see below. |
+
+Each Gateway's proxies keep serving through rollouts, node drains and the
+loss of a pod: a rollout starts a new pod before stopping an old one, a
+PodDisruptionBudget lets one go at a time, pods are spread over nodes and
+zones where possible, and a stopping proxy keeps accepting for 5 s after
+SIGTERM while it leaves the endpoints, then gives requests in flight 15 s.
 
 The proxy is configured by the controller through `GW_*` environment
 variables, documented at the top of `proxy/crates/gw-proxy/src/main.rs`.

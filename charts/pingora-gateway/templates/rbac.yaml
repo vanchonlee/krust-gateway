@@ -35,6 +35,9 @@ rules:
 - apiGroups: [apps]
   resources: [deployments]
   verbs: [get, list, watch, create, update, patch, delete]
+- apiGroups: [policy]
+  resources: [poddisruptionbudgets]
+  verbs: [get, list, watch, create, update, patch, delete]
 # One per Gateway: the identity its proxies present to the xDS server.
 - apiGroups: [""]
   resources: [serviceaccounts]

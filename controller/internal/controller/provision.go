@@ -11,6 +11,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	policyv1 "k8s.io/api/policy/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -103,6 +104,17 @@ func objectAnnotations(gw *gwv1.Gateway, extra map[string]string) map[string]str
 	return out
 }
 
+// Shutting a proxy pod down (see the proxy's shutdown module): it keeps
+// accepting for proxyDrainSeconds after SIGTERM, while it leaves the
+// Service's endpoints, then gives requests in flight proxyGraceSeconds.
+// Kubernetes kills it only after terminationGracePeriodSeconds, which
+// leaves room for both and for Pingora's runtimes to stop.
+const (
+	proxyDrainSeconds = 5
+	proxyGraceSeconds = 15
+	proxyTermination  = proxyDrainSeconds + proxyGraceSeconds + 10
+)
+
 // Where the proxy finds its xDS token, a projected ServiceAccount token
 // for the xDS audience. The kubelet replaces it before it expires.
 const (
@@ -110,8 +122,8 @@ const (
 	xdsTokenSeconds = 3600
 )
 
-// provision creates or updates the proxy ServiceAccount, Deployment and
-// Service of a Gateway, listening on the served listeners' ports. All are
+// provision creates or updates the proxy ServiceAccount, Deployment,
+// PodDisruptionBudget and Service of a Gateway, listening on the served listeners' ports. All are
 // owned by the Gateway, so they go away with it. externalIPs are the
 // Gateway's static addresses (see planAddresses).
 //
@@ -146,6 +158,16 @@ func (r *Reconciler) provision(ctx context.Context, gw *gwv1.Gateway, listeners 
 		// The selector cannot change once created, so it holds only the
 		// labels the controller always sets.
 		dep.Spec.Selector = &metav1.LabelSelector{MatchLabels: selector}
+		dep.Spec.Replicas = ptr(max(r.ProxyReplicas, 1))
+		// A new pod is ready before an old one stops: a rollout never
+		// lowers the number of serving proxies.
+		dep.Spec.Strategy = appsv1.DeploymentStrategy{
+			Type: appsv1.RollingUpdateDeploymentStrategyType,
+			RollingUpdate: &appsv1.RollingUpdateDeployment{
+				MaxUnavailable: ptr(intstr.FromInt32(0)),
+				MaxSurge:       ptr(intstr.FromInt32(1)),
+			},
+		}
 		dep.Spec.Template.Labels = labels
 		// The usual scrape annotations, for Prometheus setups that read them.
 		dep.Spec.Template.Annotations = objectAnnotations(gw, map[string]string{
@@ -154,6 +176,16 @@ func (r *Reconciler) provision(ctx context.Context, gw *gwv1.Gateway, listeners 
 			"prometheus.io/path":   "/metrics",
 		})
 		spec := &dep.Spec.Template.Spec
+		spec.TerminationGracePeriodSeconds = ptr(int64(proxyTermination))
+		// Spread over nodes and zones where the scheduler can, so that one
+		// node going away does not take every proxy of a Gateway with it.
+		spec.TopologySpreadConstraints = nil
+		for _, key := range []string{corev1.LabelHostname, corev1.LabelTopologyZone} {
+			spec.TopologySpreadConstraints = append(spec.TopologySpreadConstraints, corev1.TopologySpreadConstraint{
+				MaxSkew: 1, TopologyKey: key, WhenUnsatisfiable: corev1.ScheduleAnyway,
+				LabelSelector: &metav1.LabelSelector{MatchLabels: selector},
+			})
+		}
 		spec.SecurityContext = &corev1.PodSecurityContext{
 			RunAsNonRoot: ptr(true),
 			// Lets the non-root proxy bind listener ports below 1024.
@@ -176,6 +208,8 @@ func (r *Reconciler) provision(ctx context.Context, gw *gwv1.Gateway, listeners 
 				{Name: "GW_XDS_ADDRESS", Value: r.XDSAddress},
 				{Name: "GW_LISTEN_PORTS", Value: listenArg(listeners)},
 				{Name: "RUST_LOG", Value: "info"},
+				{Name: "GW_DRAIN_SECONDS", Value: strconv.Itoa(proxyDrainSeconds)},
+				{Name: "GW_GRACE_SECONDS", Value: strconv.Itoa(proxyGraceSeconds)},
 			},
 			ReadinessProbe: probe,
 			Resources:      r.ProxyResources,
@@ -216,6 +250,20 @@ func (r *Reconciler) provision(ctx context.Context, gw *gwv1.Gateway, listeners 
 		return controllerutil.SetControllerReference(gw, dep, r.Scheme())
 	}); err != nil {
 		return nil, nil, fmt.Errorf("deployment %s/%s: %w", gw.Namespace, name, err)
+	}
+
+	// Voluntary disruptions (node drains, cluster upgrades) take one proxy
+	// at a time, and wait for its replacement to be ready.
+	pdb := &policyv1.PodDisruptionBudget{ObjectMeta: metav1.ObjectMeta{Namespace: gw.Namespace, Name: name}}
+	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, pdb, func() error {
+		pdb.Labels = labels
+		pdb.Annotations = withAnnotations(pdb.Annotations, annotations)
+		pdb.Spec.Selector = &metav1.LabelSelector{MatchLabels: selector}
+		pdb.Spec.MinAvailable = nil
+		pdb.Spec.MaxUnavailable = ptr(intstr.FromInt32(1))
+		return controllerutil.SetControllerReference(gw, pdb, r.Scheme())
+	}); err != nil {
+		return nil, nil, fmt.Errorf("poddisruptionbudget %s/%s: %w", gw.Namespace, name, err)
 	}
 
 	svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: gw.Namespace, Name: name}}

@@ -29,6 +29,9 @@ proxy:
   # Names of imagePullSecrets for proxy pods. The controller does not copy
   # them: each Secret must exist in every namespace that has a Gateway.
   imagePullSecrets: []
+  # Proxy pods per Gateway. Each Gateway also gets a PodDisruptionBudget
+  # letting one of them go at a time.
+  replicas: 2
   # CPU and memory request and limit of each proxy pod, e.g. "2" and "512Mi".
   # The proxy sizes its in-flight limit from the memory limit.
   cpu: ""
