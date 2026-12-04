@@ -409,6 +409,34 @@ func TestRuleFields(t *testing.T) {
 	}
 }
 
+// A Service used only as a mirror is still sent as a Backend, so the proxy
+// gets its endpoints.
+func TestMirrorBackendIsPublished(t *testing.T) {
+	route := httpRoute("r", rules(gwv1.HTTPRouteRule{
+		Filters: []gwv1.HTTPRouteFilter{
+			{Type: gwv1.HTTPRouteFilterRequestMirror, RequestMirror: &gwv1.HTTPRequestMirrorFilter{
+				BackendRef: backendRef("mirror", 8080).BackendObjectReference}},
+		},
+		BackendRefs: []gwv1.HTTPBackendRef{backendRef("svc", 80)},
+	}))
+	in := Input{
+		Gateway:    gateway(httpListener("http", 80, "")),
+		HTTPRoutes: []*gwv1.HTTPRoute{route},
+		Services:   services(service("web", "svc", corev1.ServicePort{Port: 80}), service("web", "mirror", corev1.ServicePort{Port: 8080})),
+	}
+	out := Compile(in)
+	var names []string
+	for _, b := range out.Backends {
+		names = append(names, b.Name)
+	}
+	if !slices.Equal(names, []string{"web/mirror:8080", "web/svc:80"}) {
+		t.Errorf("backends %v", names)
+	}
+	if c := condition(out, "r", gwv1.RouteConditionResolvedRefs); !c.Status {
+		t.Errorf("ResolvedRefs %+v", c)
+	}
+}
+
 func TestCrossNamespaceCertificateWithGrant(t *testing.T) {
 	cert := secret("shared")
 	cert.Namespace = ptr(gwv1.Namespace("certs"))

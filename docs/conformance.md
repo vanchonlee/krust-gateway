@@ -22,7 +22,7 @@ cluster, profiles `GATEWAY-HTTP`, `GATEWAY-GRPC` and `GATEWAY-TLS`, with the
 extended features listed in the script. Latest run (2026-12-04, xDS over TLS
 with proxy token checks): **95 tests pass, 0 fail, 75 skipped**. The skipped tests cover features not claimed
 yet: TLSRoute terminate and mixed modes (with BackendTLSPolicyTLSRouteTerminate),
-TCP/UDP routes, frontend mTLS, mirror, CORS, WebSocket, H2C backends, static
+TCP/UDP routes, frontend mTLS, CORS, WebSocket, H2C backends, static
 addresses and Mesh.
 
 Passing: every core test of the three profiles, including HTTPS listeners
@@ -68,7 +68,7 @@ conflicts, SAN validation, gRPC over backend TLS, status).
 | HTTPRouteHostRewrite, HTTPRoutePathRewrite | ✅ | ✅ `UrlRewrite` | ✅ | |
 | HTTPRoutePortRedirect, SchemeRedirect, PathRedirect | ✅ | ✅ `RequestRedirect` | ✅ | |
 | HTTPRoute303/307/308RedirectStatusCode | ✅ | ✅ `status_code` | ✅ | |
-| HTTPRouteRequestMirror, MultipleMirrors, PercentageMirror | ✅ | ✅ `RequestMirror` | ⬜ | Mirror needs a body tee; Pingora has no built-in mirror. |
+| HTTPRouteRequestMirror, MultipleMirrors, PercentageMirror | ✅ | ✅ `RequestMirror` | ✅ | On rules and backendRefs, each sampled on its own. The copy has the edited method, URI, headers and body; it runs in its own task, never delays the client, and its response is discarded. A copy that falls behind the body, or exceeds the in-flight limit, is dropped. |
 | HTTPRouteRequestTimeout, BackendTimeout | ✅ | ✅ `Timeouts` | ✅ | Request timeout covers every attempt; backendRequest bounds each one. A timeout answers 504. |
 | HTTPRouteRetryCodes, RetryConnectionError | ✅ | ✅ `Retry` | ✅ | Retries on the listed codes and on connection errors; a timed-out attempt only when 504 is listed. Pingora retry buffer is 64 KB; larger bodies cannot be retried. |
 | HTTPRouteBackendProtocolH2C | ✅ | ✅ `APP_PROTOCOL_H2C` | ✅ | Peer set to HTTP/2 prior knowledge. |

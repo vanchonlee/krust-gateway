@@ -81,12 +81,12 @@ has run, `deploy/kind/smoke.yaml` works there as in step 3.
 | --- | --- |
 | Gateway | HTTP, HTTPS (TLS terminated by the proxy, certificate chosen by SNI) and TLS passthrough listeners; client certificate validation (frontend mTLS); listener isolation, hostname intersection, allowedRoutes, ReferenceGrant, status. |
 | ListenerSet | Listeners merged into their Gateway under allowedListeners, conflicts resolved by precedence, routes attached by ListenerSet parentRef, status. |
-| HTTPRoute | Path, header, query, method and port matching; weights; header modifiers; redirects; URL rewrites; request and backend timeouts; retries on status codes and connection errors; CORS; WebSocket and h2c backends. |
+| HTTPRoute | Path, header, query, method and port matching; weights; header modifiers; redirects; URL rewrites; request mirrors (also by percentage); request and backend timeouts; retries on status codes and connection errors; CORS; WebSocket and h2c backends. |
 | GRPCRoute | Method matching, header modifiers, named rules; h2c on plain ports. |
 | TLSRoute | Passthrough by SNI. |
 | BackendTLSPolicy | CA bundles or system roots, hostname or subjectAltName checks, conflicts, status. |
 | Proxy | Prometheus metrics, JSON access log, in-flight limit sized from the container's memory. |
-| Not yet | TCP/UDP routes, TLSRoute terminate mode, mirrors, ExternalAuth (rules using it answer 500), session persistence. |
+| Not yet | TCP/UDP routes, TLSRoute terminate mode, ExternalAuth (rules using it answer 500), session persistence. |
 
 Per-feature detail and where each piece lives: [docs/conformance.md](docs/conformance.md).
 

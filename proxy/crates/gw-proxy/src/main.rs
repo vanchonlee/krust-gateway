@@ -6,10 +6,11 @@
 //! certificate matching the client's SNI. TLS ports pass connections
 //! through to the TLSRoute backend chosen by SNI (see `passthrough`). Timeouts and retries follow the
 //! rule (see gw_route::attempts); a timeout answers 504. Backends with a
-//! BackendTLSPolicy are reached over TLS (see `upstream_tls`). CORS
+//! BackendTLSPolicy are reached over TLS (see `upstream_tls`). Mirror
+//! backends get a fire-and-forget copy of the request (see `mirror`). CORS
 //! preflights are answered by gw-route; WebSocket upgrades are passed
-//! through by Pingora. Not applied yet: mirrors, ExternalAuth (fails
-//! closed), session persistence.
+//! through by Pingora. Not applied yet: ExternalAuth (fails closed),
+//! session persistence.
 //!
 //! The snapshot comes from the controller over delta xDS (gw-xds-client), on
 //! a thread of its own. No listener port is opened before the first complete
@@ -42,6 +43,7 @@
 mod access_log;
 mod limit;
 mod metrics;
+mod mirror;
 mod passthrough;
 mod tls;
 mod upstream_tls;
@@ -106,6 +108,8 @@ struct Ctx {
     /// Endpoint of the last attempt, and how many attempts were made.
     upstream: Option<SocketAddr>,
     tries: u32,
+    /// Copies the request body to the request's mirrors, if any.
+    mirror: Option<mirror::Tee>,
 }
 
 /// The error a response filter raises to have Pingora retry the request.
@@ -133,6 +137,7 @@ impl ProxyHttp for GatewayProxy {
             path: String::new(),
             upstream: None,
             tries: 0,
+            mirror: None,
         }
     }
 
@@ -161,6 +166,11 @@ impl ProxyHttp for GatewayProxy {
                 // Edits to the downstream header carry over to the upstream
                 // request Pingora builds from it.
                 f.edit_request(&mut ReqHeader(session.req_header_mut()));
+                let mirrors = f.mirrors(|| fastrand::u64(..));
+                if !mirrors.is_empty() {
+                    let has_body = !session.as_mut().is_body_empty();
+                    ctx.mirror = Some(mirror::start(&ctx.config, mirrors, session.req_header(), has_body));
+                }
                 if f.rule().retry.is_some() {
                     // Keep the request body so a retry can send it again.
                     session.as_mut().enable_retry_buffering();
@@ -187,27 +197,10 @@ impl ProxyHttp for GatewayProxy {
         };
         ctx.upstream = Some(addr);
         ctx.tries += 1;
-        let mut peer = match ctx.config.upstream_tls.get(&f.upstream.backend.name) {
-            None => HttpPeer::new(addr, false, String::new()),
-            Some(UpstreamTls::Unusable) => {
-                return Error::e_explain(
-                    ErrorType::HTTPStatus(500),
-                    format!("backend {}: BackendTLSPolicy has no usable CA", f.upstream.backend.name),
-                );
-            }
-            Some(UpstreamTls::Tls(t)) => {
-                let mut peer = HttpPeer::new(addr, true, t.sni.clone());
-                let o = &mut peer.options;
-                o.verify_cert = true;
-                // With subjectAltNames the hostname is for SNI only; the
-                // hook checks the SANs instead.
-                o.verify_hostname = t.san_hook.is_none();
-                o.ca = t.ca.clone();
-                o.upstream_tls_handshake_complete_hook = t.san_hook.clone();
-                peer.group_key = t.group_key;
-                peer
-            }
-        };
+        if let Some(t) = &mut ctx.mirror {
+            t.restart();
+        }
+        let mut peer = new_peer(&ctx.config, &f.upstream.backend, addr)?;
         ctx.attempt_deadline = limit.map(|l| Instant::now() + l);
         if let Some(l) = limit {
             // Each I/O step gets the whole remaining time; the body filter
@@ -218,11 +211,20 @@ impl ProxyHttp for GatewayProxy {
             o.read_timeout = Some(l);
             o.write_timeout = Some(l);
         }
-        if matches!(f.upstream.backend.app_protocol(), AppProtocol::H2c | AppProtocol::H2) {
-            // HTTP/2 only: prior knowledge in plaintext, ALPN h2 over TLS.
-            peer.options.set_http_version(2, 2);
-        }
         Ok(Box::new(peer))
+    }
+
+    async fn request_body_filter(
+        &self,
+        _session: &mut Session,
+        body: &mut Option<bytes::Bytes>,
+        end_of_stream: bool,
+        ctx: &mut Ctx,
+    ) -> Result<()> {
+        if let Some(t) = &mut ctx.mirror {
+            t.chunk(body.as_ref(), end_of_stream);
+        }
+        Ok(())
     }
 
     async fn connected_to_upstream(
@@ -235,20 +237,7 @@ impl ProxyHttp for GatewayProxy {
         digest: Option<&Digest>,
         _ctx: &mut Ctx,
     ) -> Result<()> {
-        // A pooled connection keeps the verdict of its handshake.
-        if peer.options.upstream_tls_handshake_complete_hook.is_some() {
-            let verdict = digest.and_then(|d| d.ssl_digest.as_ref()).and_then(|t| t.extension.get::<SanVerdict>());
-            if verdict != Some(&SanVerdict(true)) {
-                // An upstream error, so the client gets 502 as for any
-                // other certificate the policy rejects.
-                return Err(Error::explain(
-                    ErrorType::TLSHandshakeFailure,
-                    format!("{peer}: certificate matches none of the BackendTLSPolicy subjectAltNames"),
-                )
-                .into_up());
-            }
-        }
-        Ok(())
+        check_san(peer, digest)
     }
 
     async fn upstream_response_filter(&self, _session: &mut Session, upstream: &mut ResponseHeader, ctx: &mut Ctx) -> Result<()> {
@@ -368,6 +357,55 @@ impl ProxyHttp for GatewayProxy {
             .write();
         }
     }
+}
+
+/// The peer for one endpoint of a backend: TLS from its BackendTLSPolicy,
+/// HTTP version from its appProtocol.
+fn new_peer(snapshot: &Snapshot, backend: &Backend, addr: SocketAddr) -> Result<HttpPeer> {
+    let mut peer = match snapshot.upstream_tls.get(&backend.name) {
+        None => HttpPeer::new(addr, false, String::new()),
+        Some(UpstreamTls::Unusable) => {
+            return Error::e_explain(
+                ErrorType::HTTPStatus(500),
+                format!("backend {}: BackendTLSPolicy has no usable CA", backend.name),
+            );
+        }
+        Some(UpstreamTls::Tls(t)) => {
+            let mut peer = HttpPeer::new(addr, true, t.sni.clone());
+            let o = &mut peer.options;
+            o.verify_cert = true;
+            // With subjectAltNames the hostname is for SNI only; the
+            // hook checks the SANs instead.
+            o.verify_hostname = t.san_hook.is_none();
+            o.ca = t.ca.clone();
+            o.upstream_tls_handshake_complete_hook = t.san_hook.clone();
+            peer.group_key = t.group_key;
+            peer
+        }
+    };
+    if matches!(backend.app_protocol(), AppProtocol::H2c | AppProtocol::H2) {
+        // HTTP/2 only: prior knowledge in plaintext, ALPN h2 over TLS.
+        peer.options.set_http_version(2, 2);
+    }
+    Ok(peer)
+}
+
+/// Fails a connection whose certificate the BackendTLSPolicy subjectAltNames
+/// rejected. A pooled connection keeps the verdict of its handshake.
+fn check_san(peer: &HttpPeer, digest: Option<&Digest>) -> Result<()> {
+    if peer.options.upstream_tls_handshake_complete_hook.is_some() {
+        let verdict = digest.and_then(|d| d.ssl_digest.as_ref()).and_then(|t| t.extension.get::<SanVerdict>());
+        if verdict != Some(&SanVerdict(true)) {
+            // An upstream error, so the client gets 502 as for any other
+            // certificate the policy rejects.
+            return Err(Error::explain(
+                ErrorType::TLSHandshakeFailure,
+                format!("{peer}: certificate matches none of the BackendTLSPolicy subjectAltNames"),
+            )
+            .into_up());
+        }
+    }
+    Ok(())
 }
 
 /// The request's host: the URI authority (HTTP/2), else the Host header.
