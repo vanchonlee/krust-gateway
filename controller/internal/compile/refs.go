@@ -13,12 +13,13 @@ import (
 
 // Kinds that appear as the source or target of references.
 var (
-	gatewayKind   = groupKind{gwv1.GroupName, "Gateway"}
-	httpRouteKind = groupKind{gwv1.GroupName, "HTTPRoute"}
-	grpcRouteKind = groupKind{gwv1.GroupName, "GRPCRoute"}
-	tlsRouteKind  = groupKind{gwv1.GroupName, "TLSRoute"}
-	serviceKind   = groupKind{"", "Service"}
-	secretKind    = groupKind{"", "Secret"}
+	gatewayKind     = groupKind{gwv1.GroupName, "Gateway"}
+	listenerSetKind = groupKind{gwv1.GroupName, "ListenerSet"}
+	httpRouteKind   = groupKind{gwv1.GroupName, "HTTPRoute"}
+	grpcRouteKind   = groupKind{gwv1.GroupName, "GRPCRoute"}
+	tlsRouteKind    = groupKind{gwv1.GroupName, "TLSRoute"}
+	serviceKind     = groupKind{"", "Service"}
+	secretKind      = groupKind{"", "Secret"}
 )
 
 type groupKind struct {

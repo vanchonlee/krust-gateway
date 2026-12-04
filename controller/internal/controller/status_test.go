@@ -5,8 +5,10 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	"github.com/vanchonlee/pingora-gateway/controller/internal/compile"
@@ -36,7 +38,7 @@ func TestGatewayStatusProgrammedWhenProxyIsReady(t *testing.T) {
 	gw := testGateway(gwv1.Listener{Name: "http", Port: 80, Protocol: gwv1.HTTPProtocolType})
 	out := compile.Compile(compile.Input{Gateway: gw})
 
-	st := gatewayStatus(gw, out, nil, nil)
+	st := gatewayStatus(gw, out, nil, nil, false)
 	if c := cond(st.Conditions, "Programmed"); c.Status != metav1.ConditionFalse {
 		t.Errorf("Programmed without proxy: %+v", c)
 	}
@@ -46,7 +48,7 @@ func TestGatewayStatusProgrammedWhenProxyIsReady(t *testing.T) {
 
 	dep, svc := readyProxy()
 	gw.Status = st
-	st = gatewayStatus(gw, out, dep, svc)
+	st = gatewayStatus(gw, out, dep, svc, false)
 	if c := cond(st.Conditions, "Programmed"); c.Status != metav1.ConditionTrue {
 		t.Errorf("Programmed with ready proxy: %+v", c)
 	}
@@ -73,7 +75,7 @@ func TestInvalidRouteKinds(t *testing.T) {
 		AllowedRoutes: &gwv1.AllowedRoutes{Kinds: []gwv1.RouteGroupKind{{Kind: "HTTPRoute"}, {Kind: "FooRoute"}}},
 	})
 	dep, svc := readyProxy()
-	st := gatewayStatus(gw, compile.Compile(compile.Input{Gateway: gw}), dep, svc)
+	st := gatewayStatus(gw, compile.Compile(compile.Input{Gateway: gw}), dep, svc, false)
 	l := st.Listeners[0]
 	if c := cond(l.Conditions, "ResolvedRefs"); c.Status != metav1.ConditionFalse || c.Reason != "InvalidRouteKinds" {
 		t.Errorf("ResolvedRefs %+v", c)
@@ -148,7 +150,7 @@ func TestGatewayWithSomeInvalidListenersIsAcceptedWithReason(t *testing.T) {
 		gwv1.Listener{Name: "http", Port: 80, Protocol: gwv1.HTTPProtocolType},
 		gwv1.Listener{Name: "invalid", Port: 1111, Protocol: "INVALID"},
 	)
-	st := gatewayStatus(gw, compile.Compile(compile.Input{Gateway: gw}), nil, nil)
+	st := gatewayStatus(gw, compile.Compile(compile.Input{Gateway: gw}), nil, nil, false)
 	if c := cond(st.Conditions, "Accepted"); c.Status != metav1.ConditionTrue || c.Reason != "ListenersNotValid" {
 		t.Errorf("Accepted %+v", c)
 	}
@@ -159,12 +161,98 @@ func TestGatewayWithSomeInvalidListenersIsAcceptedWithReason(t *testing.T) {
 
 func TestTerminatingTLSListenerSupportsNoKinds(t *testing.T) {
 	gw := testGateway(gwv1.Listener{Name: "tls", Port: 443, Protocol: gwv1.TLSProtocolType})
-	st := gatewayStatus(gw, compile.Compile(compile.Input{Gateway: gw}), nil, nil)
+	st := gatewayStatus(gw, compile.Compile(compile.Input{Gateway: gw}), nil, nil, false)
 	l := st.Listeners[0]
 	if c := cond(l.Conditions, "Accepted"); c.Status != metav1.ConditionFalse || c.Reason != "UnsupportedValue" {
 		t.Errorf("Accepted %+v", c)
 	}
 	if l.SupportedKinds == nil || len(l.SupportedKinds) != 0 {
 		t.Errorf("supported kinds %v, want an empty list", l.SupportedKinds)
+	}
+}
+
+func TestConflictedListenersAreNotAccepted(t *testing.T) {
+	gw := testGateway(
+		gwv1.Listener{Name: "http", Port: 80, Protocol: gwv1.HTTPProtocolType},
+		gwv1.Listener{Name: "https", Port: 80, Protocol: gwv1.HTTPSProtocolType},
+	)
+	dep, svc := readyProxy()
+	st := gatewayStatus(gw, compile.Compile(compile.Input{Gateway: gw}), dep, svc, false)
+	for _, l := range st.Listeners {
+		for _, typ := range []string{"Accepted", "Programmed"} {
+			if c := cond(l.Conditions, typ); c.Status != metav1.ConditionFalse || c.Reason != "ProtocolConflict" {
+				t.Errorf("listener %s %s: %+v", l.Name, typ, c)
+			}
+		}
+		if c := cond(l.Conditions, "Conflicted"); c.Status != metav1.ConditionTrue || c.Reason != "ProtocolConflict" {
+			t.Errorf("listener %s Conflicted: %+v", l.Name, c)
+		}
+	}
+}
+
+func testListenerSet(name string, listeners ...gwv1.Listener) *gwv1.ListenerSet {
+	ls := &gwv1.ListenerSet{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "web", Name: name, Generation: 2},
+		Spec:       gwv1.ListenerSetSpec{ParentRef: gwv1.ParentGatewayReference{Name: "edge"}},
+	}
+	for _, l := range listeners {
+		ls.Spec.Listeners = append(ls.Spec.Listeners, gwv1.ListenerEntry(l))
+	}
+	return ls
+}
+
+func TestListenerSetStatus(t *testing.T) {
+	gw := testGateway(gwv1.Listener{Name: "http", Port: 80, Protocol: gwv1.HTTPProtocolType, Hostname: ptr(gwv1.Hostname("gw.example.com"))})
+	gw.Spec.AllowedListeners = &gwv1.AllowedListeners{Namespaces: &gwv1.ListenerNamespaces{From: ptr(gwv1.NamespacesFromSame)}}
+	partly := testListenerSet("partly",
+		gwv1.Listener{Name: "own", Port: 80, Protocol: gwv1.HTTPProtocolType, Hostname: ptr(gwv1.Hostname("own.example.com"))},
+		gwv1.Listener{Name: "taken", Port: 80, Protocol: gwv1.HTTPProtocolType, Hostname: ptr(gwv1.Hostname("gw.example.com"))})
+	conflicted := testListenerSet("conflicted", gwv1.Listener{Name: "tcp", Port: 80, Protocol: gwv1.TCPProtocolType})
+	other := testListenerSet("elsewhere", gwv1.Listener{Name: "a", Port: 80, Protocol: gwv1.HTTPProtocolType})
+	other.Namespace = "other"
+	other.Spec.ParentRef.Namespace = ptr(gwv1.Namespace("web"))
+	out := compile.Compile(compile.Input{Gateway: gw, ListenerSets: []*gwv1.ListenerSet{partly, conflicted, other}})
+	dep, svc := readyProxy()
+	compiled := func(ls *gwv1.ListenerSet) compile.ListenerSetStatus {
+		return out.ListenerSetStatuses[types.NamespacedName{Namespace: ls.Namespace, Name: ls.Name}]
+	}
+
+	gst := gatewayStatus(gw, out, dep, svc, true)
+	if gst.AttachedListenerSets == nil || *gst.AttachedListenerSets != 1 {
+		t.Errorf("attachedListenerSets %v, want 1", gst.AttachedListenerSets)
+	}
+	for _, c := range []struct {
+		ls                         *gwv1.ListenerSet
+		accepted                   metav1.ConditionStatus
+		acceptedReason, programmed string
+	}{
+		{partly, metav1.ConditionTrue, "ListenersNotValid", "Programmed"},
+		{conflicted, metav1.ConditionFalse, "ListenersNotValid", "ListenersNotValid"},
+		{other, metav1.ConditionFalse, "NotAllowed", "NotAllowed"},
+	} {
+		st := listenerSetStatus(c.ls, compiled(c.ls), true)
+		if a := cond(st.Conditions, "Accepted"); a.Status != c.accepted || a.Reason != c.acceptedReason || a.ObservedGeneration != 2 {
+			t.Errorf("%s Accepted %+v", c.ls.Name, a)
+		}
+		if p := cond(st.Conditions, "Programmed"); p.Reason != c.programmed {
+			t.Errorf("%s Programmed %+v", c.ls.Name, p)
+		}
+	}
+
+	st := listenerSetStatus(partly, compiled(partly), true)
+	if len(st.Listeners) != 2 {
+		t.Fatalf("listeners %+v", st.Listeners)
+	}
+	if c := cond(st.Listeners[0].Conditions, "Programmed"); c.Status != metav1.ConditionTrue {
+		t.Errorf("own Programmed %+v", c)
+	}
+	if c := cond(st.Listeners[1].Conditions, "Accepted"); c.Status != metav1.ConditionFalse || c.Reason != "HostnameConflict" {
+		t.Errorf("taken Accepted %+v", c)
+	}
+	// Recomputing from the written status changes nothing, so it is not
+	// written again.
+	partly.Status = st
+	if again := listenerSetStatus(partly, compiled(partly), true); !equality.Semantic.DeepEqual(again, st) {
+		t.Errorf("not stable:\n%+v\n%+v", st, again)
 	}
 }

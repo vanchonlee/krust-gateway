@@ -17,16 +17,17 @@ import (
 )
 
 // Input is everything needed to compile one Gateway, already read from the
-// API server. Routes that do not reference the Gateway may be included; they
-// are ignored.
+// API server. Routes and ListenerSets that do not reference the Gateway may
+// be included; they are ignored.
 type Input struct {
-	Gateway    *gwv1.Gateway
-	HTTPRoutes []*gwv1.HTTPRoute
-	GRPCRoutes []*gwv1.GRPCRoute
-	TLSRoutes  []*gwv1.TLSRoute
-	Services   map[types.NamespacedName]*corev1.Service
+	Gateway      *gwv1.Gateway
+	ListenerSets []*gwv1.ListenerSet
+	HTTPRoutes   []*gwv1.HTTPRoute
+	GRPCRoutes   []*gwv1.GRPCRoute
+	TLSRoutes    []*gwv1.TLSRoute
+	Services     map[types.NamespacedName]*corev1.Service
 	// NamespaceLabels holds the labels of every namespace, for
-	// allowedRoutes namespace selectors.
+	// allowedRoutes and allowedListeners namespace selectors.
 	NamespaceLabels map[string]map[string]string
 	ReferenceGrants []*gwv1.ReferenceGrant
 	// Secrets holds the Secrets listeners may reference as certificates.
@@ -47,8 +48,12 @@ type Output struct {
 
 	// ListenerStatuses has one entry per Gateway listener, in spec order.
 	ListenerStatuses []ListenerStatus
+	// ListenerSetStatuses has an entry for every ListenerSet whose
+	// parentRef names the Gateway.
+	ListenerSetStatuses map[types.NamespacedName]ListenerSetStatus
 	// HTTPRouteStatuses, GRPCRouteStatuses and TLSRouteStatuses have an
-	// entry for every route with at least one parentRef to the Gateway.
+	// entry for every route with at least one parentRef to the Gateway or
+	// to one of those ListenerSets.
 	HTTPRouteStatuses map[types.NamespacedName][]ParentStatus
 	GRPCRouteStatuses map[types.NamespacedName][]ParentStatus
 	TLSRouteStatuses  map[types.NamespacedName][]ParentStatus
@@ -134,7 +139,7 @@ type RouteCondition struct {
 }
 
 // ParentStatus is the status of a route for one of its parentRefs that
-// targets the Gateway.
+// targets the Gateway or one of its ListenerSets.
 type ParentStatus struct {
 	ParentRef  gwv1.ParentReference
 	Conditions []RouteCondition
@@ -151,15 +156,29 @@ type tableEntry struct {
 func Compile(in Input) Output {
 	gw := in.Gateway
 	grants := NewGrants(in.ReferenceGrants)
-	lres := Listeners(gw, grants, in.Secrets)
+	sets, notAllowed := attachedListenerSets(gw, in.ListenerSets, in.NamespaceLabels)
+	lres := Listeners(gw, sets, grants, in.Secrets)
 	out := Output{
-		Listeners:         lres.Listeners,
-		Certs:             lres.Certs,
-		ListenerStatuses:  lres.Statuses,
-		HTTPRouteStatuses: map[types.NamespacedName][]ParentStatus{},
-		GRPCRouteStatuses: map[types.NamespacedName][]ParentStatus{},
-		TLSRouteStatuses:  map[types.NamespacedName][]ParentStatus{},
-		PolicyStatuses:    map[types.NamespacedName][]PolicyCondition{},
+		Listeners:           lres.Listeners,
+		Certs:               lres.Certs,
+		ListenerStatuses:    lres.Statuses,
+		ListenerSetStatuses: map[types.NamespacedName]ListenerSetStatus{},
+		HTTPRouteStatuses:   map[types.NamespacedName][]ParentStatus{},
+		GRPCRouteStatuses:   map[types.NamespacedName][]ParentStatus{},
+		TLSRouteStatuses:    map[types.NamespacedName][]ParentStatus{},
+		PolicyStatuses:      map[types.NamespacedName][]PolicyCondition{},
+	}
+	// Routes may name the Gateway and every ListenerSet whose parentRef
+	// names it, merged or not.
+	parents := map[parentKey]bool{{gatewayKind, types.NamespacedName{Namespace: gw.Namespace, Name: gw.Name}}: true}
+	for i, ls := range sets {
+		key := types.NamespacedName{Namespace: ls.Namespace, Name: ls.Name}
+		out.ListenerSetStatuses[key] = lres.ListenerSets[i]
+		parents[parentKey{listenerSetKind, key}] = true
+	}
+	for _, key := range notAllowed {
+		out.ListenerSetStatuses[key] = ListenerSetStatus{Rejected: gwv1.ListenerSetReasonNotAllowed}
+		parents[parentKey{listenerSetKind, key}] = true
 	}
 	tlsPolicies := newBackendTLS(in.BackendTLSPolicies, in.ConfigMaps)
 	tlsUsed := map[tlsTarget]bool{}
@@ -167,25 +186,20 @@ func Compile(in Input) Output {
 	// Routes attach to every attachable listener and count there, but only
 	// served listeners get route tables: HTTP tables for HTTP and HTTPS
 	// listeners, TLS tables for TLS listeners.
-	attachable := map[int]*listenerInfo{}
+	attachable := map[parentKey][]*listenerInfo{}
 	served := map[int]*listenerInfo{}
 	servedTLS := map[int]*listenerInfo{}
-	for i := range gw.Spec.Listeners {
-		if !lres.Statuses[i].Attachable {
+	for _, info := range lres.merged {
+		if !info.status.Attachable {
 			continue
 		}
-		l := &gw.Spec.Listeners[i]
-		info := &listenerInfo{index: i, spec: l, port: uint32(l.Port), hostname: "*"}
-		if l.Hostname != nil && *l.Hostname != "" {
-			info.hostname = string(*l.Hostname)
-		}
-		attachable[i] = info
+		attachable[info.parent] = append(attachable[info.parent], info)
 		switch {
-		case !lres.Statuses[i].Served:
-		case l.Protocol == gwv1.TLSProtocolType:
-			servedTLS[i] = info
+		case !info.status.Served:
+		case info.spec.Protocol == gwv1.TLSProtocolType:
+			servedTLS[info.index] = info
 		default:
-			served[i] = info
+			served[info.index] = info
 		}
 	}
 
@@ -196,7 +210,7 @@ func Compile(in Input) Output {
 	for _, rt := range routeSources(in) {
 		var refs []gwv1.ParentReference
 		for _, ref := range rt.parentRefs {
-			if targetsGateway(ref, rt.key.Namespace, gw) {
+			if parents[parentOf(ref, rt.key.Namespace)] {
 				refs = append(refs, ref)
 			}
 		}
@@ -224,7 +238,7 @@ func Compile(in Input) Output {
 		info := routeInfo{kind: rt.kind, namespace: rt.key.Namespace, hostnames: rt.hostnames}
 		seen := map[[2]string]bool{}
 		for _, ref := range refs {
-			atts, problem := attach(gw, attachable, in.NamespaceLabels, info, ref)
+			atts, problem := attach(attachable[parentOf(ref, rt.key.Namespace)], in.NamespaceLabels, info, ref)
 			accepted := RouteCondition{Type: gwv1.RouteConditionAccepted, Status: true, Reason: gwv1.RouteReasonAccepted}
 			if problem != nil {
 				accepted = *problem
@@ -263,8 +277,8 @@ func Compile(in Input) Output {
 			out.PolicyStatuses[p.key] = p.conditions()
 		}
 	}
-	for i := range out.ListenerStatuses {
-		out.ListenerStatuses[i].AttachedRoutes = int32(len(attached[i]))
+	for _, info := range lres.merged {
+		info.status.AttachedRoutes = int32(len(attached[info.index]))
 	}
 	out.HTTPRouteTables = httpTables(served, entries)
 	out.TLSRouteTables = tlsTables(servedTLS, tlsEntries)

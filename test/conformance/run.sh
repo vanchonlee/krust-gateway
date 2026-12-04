@@ -19,6 +19,7 @@ FEATURES=$(paste -sd, - <<'LIST'
 GatewayPort8080
 GatewayHTTPListenerIsolation
 GatewayRouteHostnameIntersectionPrecedence
+ListenerSet
 HTTPRouteQueryParamMatching
 HTTPRouteMethodMatching
 HTTPRouteResponseHeaderModification

@@ -72,6 +72,8 @@ func loadStatic(paths []string) (*world, error) {
 			switch o := obj.(type) {
 			case *gwv1.Gateway:
 				w.gateways = append(w.gateways, o)
+			case *gwv1.ListenerSet:
+				w.in.ListenerSets = append(w.in.ListenerSets, o)
 			case *gwv1.HTTPRoute:
 				w.in.HTTPRoutes = append(w.in.HTTPRoutes, o)
 			case *gwv1.GRPCRoute:
@@ -134,6 +136,13 @@ func logStatus(node string, out compile.Output) {
 	for _, l := range out.ListenerStatuses {
 		slog.Info("listener", "gateway", node, "name", l.Name, "served", l.Served,
 			"attachedRoutes", l.AttachedRoutes, "problems", l.Problems)
+	}
+	for ls, st := range out.ListenerSetStatuses {
+		slog.Info("listenerset", "gateway", node, "name", ls.String(), "accepted", st.Accepted(), "rejected", st.Rejected)
+		for _, l := range st.Listeners {
+			slog.Info("listener", "gateway", node, "listenerset", ls.String(), "name", l.Name, "served", l.Served,
+				"attachedRoutes", l.AttachedRoutes, "problems", l.Problems)
+		}
 	}
 	for kind, statuses := range map[string]map[k8stypes.NamespacedName][]compile.ParentStatus{
 		"HTTPRoute": out.HTTPRouteStatuses, "GRPCRoute": out.GRPCRouteStatuses, "TLSRoute": out.TLSRouteStatuses,

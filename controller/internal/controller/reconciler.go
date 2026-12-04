@@ -91,6 +91,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 	}
 
 	var gateways gwv1.GatewayList
+	var listenerSets gwv1.ListenerSetList
 	var routes gwv1.HTTPRouteList
 	var grpcRoutes gwv1.GRPCRouteList
 	var tlsRoutes gwv1.TLSRouteList
@@ -111,6 +112,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 	}
 	if r.Kinds.TLSRoute {
 		lists = append(lists, &tlsRoutes)
+	}
+	if r.Kinds.ListenerSet {
+		lists = append(lists, &listenerSets)
 	}
 	switch r.Kinds.ReferenceGrant {
 	case "v1":
@@ -146,6 +150,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 		s := &secrets.Items[i]
 		in.Secrets[types.NamespacedName{Namespace: s.Namespace, Name: s.Name}] = s
 	}
+	for i := range listenerSets.Items {
+		in.ListenerSets = append(in.ListenerSets, &listenerSets.Items[i])
+	}
 	for i := range routes.Items {
 		in.HTTPRoutes = append(in.HTTPRoutes, &routes.Items[i])
 	}
@@ -174,6 +181,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 	grpcRouteStatus := map[types.NamespacedName][]compile.ParentStatus{}
 	tlsRouteStatus := map[types.NamespacedName][]compile.ParentStatus{}
 	policyStatus := map[types.NamespacedName][]policyAncestor{}
+	setStatus := map[types.NamespacedName]listenerSetResult{}
 	var errs []error
 	for i := range gateways.Items {
 		gw := &gateways.Items[i]
@@ -209,7 +217,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 				errs = append(errs, err)
 			}
 		}
-		status := gatewayStatus(gw, out, dep, svc)
+		ready := proxyReady(dep, svc)
+		for k, v := range out.ListenerSetStatuses {
+			setStatus[k] = listenerSetResult{status: v, ready: ready}
+		}
+		status := gatewayStatus(gw, out, dep, svc, r.Kinds.ListenerSet)
 		if !equality.Semantic.DeepEqual(status, gw.Status) {
 			gw.Status = status
 			if err := retryable(r.Status().Update(ctx, gw), &requeue); err != nil {
@@ -222,6 +234,22 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 		r.published.Do(func() { close(r.Published) })
 	}
 
+	for i := range listenerSets.Items {
+		ls := listenerSets.Items[i].DeepCopy()
+		// Only ListenerSets whose parent Gateway is ours.
+		res, ok := setStatus[types.NamespacedName{Namespace: ls.Namespace, Name: ls.Name}]
+		if !ok {
+			continue
+		}
+		st := listenerSetStatus(ls, res.status, res.ready)
+		if equality.Semantic.DeepEqual(st, ls.Status) {
+			continue
+		}
+		ls.Status = st
+		if err := retryable(r.Status().Update(ctx, ls), &requeue); err != nil {
+			errs = append(errs, fmt.Errorf("listenerset %s/%s status: %w", ls.Namespace, ls.Name, err))
+		}
+	}
 	for i := range routes.Items {
 		rt := routes.Items[i].DeepCopy()
 		if err := r.writeRouteStatus(ctx, rt, &rt.Status.RouteStatus, routeStatus, &requeue); err != nil {
@@ -263,6 +291,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 		return reconcile.Result{RequeueAfter: 200 * time.Millisecond}, nil
 	}
 	return reconcile.Result{}, nil
+}
+
+// listenerSetResult is a ListenerSet's compiled status and whether its
+// Gateway's proxy is ready.
+type listenerSetResult struct {
+	status compile.ListenerSetStatus
+	ready  bool
 }
 
 // writeRouteStatus merges this controller's parent statuses into a route
