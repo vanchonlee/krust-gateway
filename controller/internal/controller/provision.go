@@ -41,7 +41,7 @@ func gatewayLabelValue(name string) string {
 }
 
 // listenArg is the proxy's GW_LISTEN_PORTS value: the served ports in order,
-// each followed by "/https" when it terminates TLS.
+// each followed by what it serves unless it is plain HTTP.
 func listenArg(listeners []*gwv1alpha1.Listener) string {
 	parts := make([]string, len(listeners))
 	for i, l := range listeners {
@@ -51,9 +51,33 @@ func listenArg(listeners []*gwv1alpha1.Listener) string {
 			parts[i] += "/https"
 		case gwv1alpha1.Protocol_PROTOCOL_TLS:
 			parts[i] += "/tls"
+		case gwv1alpha1.Protocol_PROTOCOL_TCP:
+			parts[i] += "/tcp"
+		case gwv1alpha1.Protocol_PROTOCOL_UDP:
+			parts[i] += "/udp"
 		}
 	}
 	return strings.Join(parts, ",")
+}
+
+// portProtocol is the Kubernetes protocol of a listener's port.
+func portProtocol(l *gwv1alpha1.Listener) corev1.Protocol {
+	if l.Protocol == gwv1alpha1.Protocol_PROTOCOL_UDP {
+		return corev1.ProtocolUDP
+	}
+	return corev1.ProtocolTCP
+}
+
+// readinessPort is a TCP port the proxy opens once it has its first
+// configuration: the first TCP listener port, else the metrics port, which
+// the proxy serves unless a TCP listener takes it.
+func readinessPort(listeners []*gwv1alpha1.Listener) int32 {
+	for _, l := range listeners {
+		if portProtocol(l) == corev1.ProtocolTCP {
+			return int32(l.Port)
+		}
+	}
+	return proxyMetricsPort
 }
 
 // proxyLabels go on every object made for a Gateway's proxies.
@@ -74,10 +98,6 @@ const (
 func (r *Reconciler) provision(ctx context.Context, gw *gwv1.Gateway, listeners []*gwv1alpha1.Listener) (*appsv1.Deployment, *corev1.Service, error) {
 	name := ProxyName(gw.Name)
 	labels := proxyLabels(gw)
-	ports := make([]int32, len(listeners))
-	for i, l := range listeners {
-		ports[i] = int32(l.Port)
-	}
 
 	// The proxies' identity towards the xDS server: only a token of this
 	// ServiceAccount may read this Gateway's configuration. It grants no
@@ -109,7 +129,7 @@ func (r *Reconciler) provision(ctx context.Context, gw *gwv1.Gateway, listeners 
 			Sysctls: []corev1.Sysctl{{Name: "net.ipv4.ip_unprivileged_port_start", Value: "0"}},
 		}
 		probe := &corev1.Probe{
-			ProbeHandler:  corev1.ProbeHandler{TCPSocket: &corev1.TCPSocketAction{Port: intstr.FromInt32(ports[0])}},
+			ProbeHandler:  corev1.ProbeHandler{TCPSocket: &corev1.TCPSocketAction{Port: intstr.FromInt32(readinessPort(listeners))}},
 			PeriodSeconds: 2,
 		}
 		c := corev1.Container{
@@ -129,8 +149,9 @@ func (r *Reconciler) provision(ctx context.Context, gw *gwv1.Gateway, listeners 
 				Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
 			},
 		}
-		for _, p := range ports {
-			c.Ports = append(c.Ports, corev1.ContainerPort{Name: portName(p), ContainerPort: p})
+		for _, l := range listeners {
+			p := int32(l.Port)
+			c.Ports = append(c.Ports, corev1.ContainerPort{Name: portName(p), ContainerPort: p, Protocol: portProtocol(l)})
 		}
 		c.Ports = append(c.Ports, corev1.ContainerPort{Name: "metrics", ContainerPort: proxyMetricsPort})
 		spec.ServiceAccountName = name
@@ -167,9 +188,10 @@ func (r *Reconciler) provision(ctx context.Context, gw *gwv1.Gateway, listeners 
 		svc.Labels = labels
 		svc.Spec.Selector = labels
 		svc.Spec.Ports = nil
-		for _, p := range ports {
+		for _, l := range listeners {
+			p := int32(l.Port)
 			svc.Spec.Ports = append(svc.Spec.Ports, corev1.ServicePort{
-				Name: portName(p), Port: p, TargetPort: intstr.FromInt32(p), Protocol: corev1.ProtocolTCP,
+				Name: portName(p), Port: p, TargetPort: intstr.FromInt32(p), Protocol: portProtocol(l),
 			})
 		}
 		return controllerutil.SetControllerReference(gw, svc, r.Scheme())

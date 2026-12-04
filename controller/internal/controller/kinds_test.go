@@ -37,10 +37,11 @@ func TestDetectKinds(t *testing.T) {
 	}
 
 	v17 := discoveryOf(map[string][]string{
-		"gateway.networking.k8s.io/v1": {"gatewayclasses", "gateways", "httproutes", "grpcroutes", "tlsroutes", "referencegrants"},
+		"gateway.networking.k8s.io/v1": {"gatewayclasses", "gateways", "httproutes", "grpcroutes", "tlsroutes", "tcproutes", "udproutes",
+			"referencegrants"},
 	})
 	k, err = DetectKinds(v17)
-	if err != nil || k != (Kinds{GRPCRoute: true, TLSRoute: true, ReferenceGrant: "v1"}) {
+	if err != nil || k != (Kinds{GRPCRoute: true, TLSRoute: true, TCPRoute: true, UDPRoute: true, ReferenceGrant: "v1"}) {
 		t.Errorf("v1.7: %+v, %v", k, err)
 	}
 

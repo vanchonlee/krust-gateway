@@ -157,14 +157,17 @@ func TestGatewayWithSomeInvalidListenersIsAcceptedWithReason(t *testing.T) {
 	}
 }
 
-func TestTerminatingTLSListenerSupportsNoKinds(t *testing.T) {
+func TestTerminatingTLSListenerWithoutCertsIsNotServed(t *testing.T) {
 	gw := testGateway(gwv1.Listener{Name: "tls", Port: 443, Protocol: gwv1.TLSProtocolType})
 	st := gatewayStatus(gw, compile.Compile(compile.Input{Gateway: gw}), nil, nil)
 	l := st.Listeners[0]
-	if c := cond(l.Conditions, "Accepted"); c.Status != metav1.ConditionFalse || c.Reason != "UnsupportedValue" {
-		t.Errorf("Accepted %+v", c)
+	if c := cond(l.Conditions, "ResolvedRefs"); c.Status != metav1.ConditionFalse || c.Reason != "InvalidCertificateRef" {
+		t.Errorf("ResolvedRefs %+v", c)
 	}
-	if l.SupportedKinds == nil || len(l.SupportedKinds) != 0 {
-		t.Errorf("supported kinds %v, want an empty list", l.SupportedKinds)
+	if c := cond(l.Conditions, "Programmed"); c.Status != metav1.ConditionFalse {
+		t.Errorf("Programmed %+v", c)
+	}
+	if len(l.SupportedKinds) != 1 || l.SupportedKinds[0].Kind != "TLSRoute" {
+		t.Errorf("supported kinds %v", l.SupportedKinds)
 	}
 }

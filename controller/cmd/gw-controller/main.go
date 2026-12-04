@@ -177,6 +177,7 @@ func run(o options) error {
 		return err
 	}
 	slog.Info("Gateway API kinds served", "grpcroute", kinds.GRPCRoute, "tlsroute", kinds.TLSRoute,
+		"tcproute", kinds.TCPRoute, "udproute", kinds.UDPRoute,
 		"backendtlspolicy", kinds.BackendTLSPolicy, "referencegrant", kinds.ReferenceGrant)
 	gatewayNS, backendNS := splitList(o.gatewayNS), splitList(o.backendNS)
 	if len(gatewayNS) == 0 && len(backendNS) > 0 {

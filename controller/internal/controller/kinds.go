@@ -23,6 +23,8 @@ import (
 type Kinds struct {
 	GRPCRoute bool
 	TLSRoute  bool
+	TCPRoute  bool
+	UDPRoute  bool
 	// BackendTLSPolicy also brings a watch on ConfigMaps, its CA bundles.
 	BackendTLSPolicy bool
 	// ReferenceGrant is "v1", "v1beta1", or "" when not served. Without
@@ -62,6 +64,8 @@ func DetectKinds(d discovery.DiscoveryInterface) (Kinds, error) {
 	k := Kinds{
 		GRPCRoute:        slices.Contains(v1, "grpcroutes"),
 		TLSRoute:         slices.Contains(v1, "tlsroutes"),
+		TCPRoute:         slices.Contains(v1, "tcproutes"),
+		UDPRoute:         slices.Contains(v1, "udproutes"),
 		BackendTLSPolicy: slices.Contains(v1, "backendtlspolicies"),
 	}
 	if slices.Contains(v1, "referencegrants") {
@@ -87,6 +91,12 @@ func (k Kinds) watched() []client.Object {
 	}
 	if k.TLSRoute {
 		objs = append(objs, &gwv1.TLSRoute{})
+	}
+	if k.TCPRoute {
+		objs = append(objs, &gwv1.TCPRoute{})
+	}
+	if k.UDPRoute {
+		objs = append(objs, &gwv1.UDPRoute{})
 	}
 	if rg := k.referenceGrant(); rg != nil {
 		objs = append(objs, rg)
@@ -154,6 +164,12 @@ func (k Kinds) CacheOptions(gatewayNamespaces, backendNamespaces []string) cache
 	}
 	if k.TLSRoute {
 		opts.ByObject[&gwv1.TLSRoute{}] = cache.ByObject{Namespaces: gw}
+	}
+	if k.TCPRoute {
+		opts.ByObject[&gwv1.TCPRoute{}] = cache.ByObject{Namespaces: gw}
+	}
+	if k.UDPRoute {
+		opts.ByObject[&gwv1.UDPRoute{}] = cache.ByObject{Namespaces: gw}
 	}
 	return opts
 }

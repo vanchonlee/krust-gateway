@@ -33,6 +33,9 @@ func Publish(c *xds.GatewayCache, node string, out compile.Output, eps []*gwv1al
 	for _, r := range out.TLSRouteTables {
 		sets[xds.TLSRouteTableType][r.Name] = r
 	}
+	for _, r := range out.L4RouteTables {
+		sets[xds.L4RouteTableType][r.Name] = r
+	}
 	for _, r := range out.Backends {
 		sets[xds.BackendType][r.Name] = r
 	}
