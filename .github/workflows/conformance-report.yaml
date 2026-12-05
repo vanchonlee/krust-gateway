@@ -1,0 +1,61 @@
+# Runs the conformance suite against a release's published images and puts
+# its report, named as upstream conformance/reports expects, on the GitHub
+# Release. The release workflow calls it for each tag; run it by hand to
+# redo the report of an existing release, with the scripts of the branch it
+# is run from.
+name: conformance-report
+
+on:
+  workflow_call:
+    inputs:
+      tag: {type: string, required: true}
+  workflow_dispatch:
+    inputs:
+      tag: {description: 'Release tag, e.g. v0.2.0', type: string, required: true}
+
+permissions:
+  contents: write
+  packages: read
+
+jobs:
+  conformance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      TAG: ${{ inputs.tag }}
+      REGISTRY: ghcr.io/${{ github.repository_owner }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: controller/go.mod
+          cache-dependency-path: '**/go.sum'
+      - uses: azure/setup-helm@v4
+      - uses: helm/kind-action@v1
+        with:
+          install_only: true
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - run: |
+          CONTROLLER_IMAGE=$REGISTRY/pingora-gateway-controller:${TAG#v} \
+          PROXY_IMAGE=$REGISTRY/pingora-gateway-proxy:${TAG#v} \
+          CONFORMANCE_VERSION=$TAG \
+            test/conformance/run.sh
+      - name: Report on the release
+        run: |
+          channel=$(awk '$1 == "gatewayAPIChannel:" { print $2 }' .kind/conformance-report.yaml)
+          name="${channel:-standard}-$TAG-default-report.yaml"
+          cp .kind/conformance-report.yaml "$name"
+          gh release upload "$TAG" "$name" --clobber
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: conformance
+          path: |
+            .kind/conformance.log
+            .kind/conformance-report.yaml
+          if-no-files-found: ignore

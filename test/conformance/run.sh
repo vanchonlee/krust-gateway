@@ -95,9 +95,21 @@ if [[ -z "${PROXY_IMAGE:-}" ]]; then
   docker build -q ${CARGO_BUILD_JOBS:+--build-arg CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS} -f build/proxy.Dockerfile -t pingora-gateway-proxy:dev . >/dev/null
   PROXY_IMAGE=pingora-gateway-proxy:dev
 fi
-for image in "$CONTROLLER_IMAGE" "$PROXY_IMAGE"; do
-  docker image inspect "$image" >/dev/null 2>&1 || docker pull -q "$image" >/dev/null
-done
+# A pulled image is a multi-platform index of which Docker has only this
+# platform, and kind imports all platforms of what it is given, so it would
+# fail on the missing ones. Load a copy for this platform only instead: the
+# same layers under a local name.
+local_copy() {
+  local image=$1 name=$2
+  if docker image inspect "$image" >/dev/null 2>&1 && [[ $image != */* ]]; then
+    echo "$image"; return
+  fi
+  docker pull -q --platform "linux/$ARCH" "$image" >/dev/null
+  echo "FROM $image" | docker build -q --platform "linux/$ARCH" -t "$name:local" - >/dev/null
+  echo "$name:local"
+}
+CONTROLLER_IMAGE=$(local_copy "$CONTROLLER_IMAGE" pingora-gateway-controller)
+PROXY_IMAGE=$(local_copy "$PROXY_IMAGE" pingora-gateway-proxy)
 kind load docker-image --name "$CLUSTER" "$CONTROLLER_IMAGE" "$PROXY_IMAGE" gw-conformance:dev >/dev/null
 
 # The chart of this checkout, with the images loaded above. Helm installs
