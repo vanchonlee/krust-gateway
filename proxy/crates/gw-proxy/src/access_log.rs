@@ -3,10 +3,107 @@
 //! `GW_ACCESS_LOG=off` turns it off.
 //!
 //! The path is logged without its query string, which may carry secrets.
+//!
+//! A request only appends its line to a queue; a thread of its own writes
+//! the queue to stdout, a batch at a time. Stdout is a pipe to the container
+//! runtime, and writing to it blocks whenever the runtime falls behind
+//! (under load, or while it rotates the log); done on the request path, that
+//! held up every request on the thread, and the others behind its lock.
 
 use std::fmt::Write as _;
 use std::io::Write as _;
+use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use crate::metrics::METRICS;
+
+/// How long the writer lets lines gather before it writes them in one call.
+const GATHER: Duration = Duration::from_millis(10);
+/// Lines beyond this many waiting bytes are dropped, and counted in
+/// `gw_access_log_dropped_total`: nobody is reading stdout, and the proxy
+/// must not keep ever more memory for it.
+const MAX_PENDING: usize = 4 << 20;
+
+/// Lines waiting to be written.
+struct Queue {
+    pending: Mutex<Vec<u8>>,
+    /// Signalled when `pending` goes from empty to not.
+    filled: Condvar,
+}
+
+static QUEUE: Queue = Queue::new();
+
+impl Queue {
+    const fn new() -> Self {
+        Self { pending: Mutex::new(Vec::new()), filled: Condvar::new() }
+    }
+
+    /// Appends a line; false when too much is waiting and it was dropped.
+    fn push(&self, line: &[u8]) -> bool {
+        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        if pending.len() + line.len() > MAX_PENDING {
+            return false;
+        }
+        let was_empty = pending.is_empty();
+        pending.extend_from_slice(line);
+        drop(pending);
+        // Once per batch, not per line: waking a thread costs more than
+        // the write it saves.
+        if was_empty {
+            self.filled.notify_one();
+        }
+        true
+    }
+
+    /// Blocks until a line is waiting.
+    fn wait(&self) {
+        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        while pending.is_empty() {
+            pending = self.filled.wait(pending).unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    /// Moves everything waiting into `batch`, which must be empty.
+    fn take(&self, batch: &mut Vec<u8>) {
+        std::mem::swap(&mut *self.pending.lock().unwrap_or_else(PoisonError::into_inner), batch);
+    }
+}
+
+/// Writes everything waiting to stdout. `batch` is the buffer to use, and
+/// comes back empty.
+fn write_pending(batch: &mut Vec<u8>) {
+    // Taken before the lines are, so that `flush` waits for a batch the
+    // writer thread has taken and not yet written.
+    let mut out = std::io::stdout().lock();
+    QUEUE.take(batch);
+    let _ = out.write_all(batch);
+    let _ = out.flush();
+    batch.clear();
+}
+
+/// Starts the thread that writes the log. Without it lines only queue up.
+pub fn start() {
+    std::thread::Builder::new()
+        .name("access-log".into())
+        .spawn(|| {
+            let mut batch = Vec::new();
+            loop {
+                QUEUE.wait();
+                std::thread::sleep(GATHER);
+                write_pending(&mut batch);
+                // Keep the buffer for the next batch, unless a burst made it huge.
+                if batch.capacity() > 1 << 20 {
+                    batch = Vec::new();
+                }
+            }
+        })
+        .expect("access log thread");
+}
+
+/// Writes what is still waiting, for the end of the process.
+pub fn flush() {
+    write_pending(&mut Vec::new());
+}
 
 /// What is logged of one request.
 pub struct Entry<'a> {
@@ -54,8 +151,9 @@ impl Entry<'_> {
     pub fn write(&self) {
         let mut line = self.to_json(SystemTime::now());
         line.push('\n');
-        // One write per line, so lines from different threads never interleave.
-        let _ = std::io::stdout().lock().write_all(line.as_bytes());
+        if !QUEUE.push(line.as_bytes()) {
+            METRICS.access_log_dropped.inc();
+        }
     }
 }
 
@@ -118,6 +216,51 @@ mod tests {
         assert_eq!(rfc3339(t), "2024-02-29T00:00:00.123Z");
         let t = UNIX_EPOCH + Duration::from_secs(1_798_761_599); // last second of 2026
         assert_eq!(rfc3339(t), "2026-12-31T23:59:59.000Z");
+    }
+
+    #[test]
+    fn queues_lines_in_order_and_signals_once_per_batch() {
+        let q = Queue::new();
+        assert!(q.push(b"a\n"));
+        assert!(q.push(b"b\n"));
+        q.wait(); // returns at once: lines are waiting
+        let mut batch = Vec::new();
+        q.take(&mut batch);
+        assert_eq!(batch, b"a\nb\n");
+        batch.clear();
+        q.take(&mut batch);
+        assert!(batch.is_empty());
+    }
+
+    #[test]
+    fn drops_lines_when_too_much_is_waiting() {
+        let q = Queue::new();
+        let line = vec![b'x'; 1 << 20];
+        for _ in 0..4 {
+            assert!(q.push(&line));
+        }
+        assert!(!q.push(b"one more\n"));
+        let mut batch = Vec::new();
+        q.take(&mut batch);
+        assert_eq!(batch.len(), 4 << 20);
+        assert!(q.push(b"room again\n"));
+    }
+
+    #[test]
+    fn a_waiting_writer_wakes_for_the_first_line() {
+        let q = std::sync::Arc::new(Queue::new());
+        let writer = {
+            let q = q.clone();
+            std::thread::spawn(move || {
+                q.wait();
+                let mut batch = Vec::new();
+                q.take(&mut batch);
+                batch
+            })
+        };
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(q.push(b"line\n"));
+        assert_eq!(writer.join().unwrap(), b"line\n");
     }
 
     #[test]

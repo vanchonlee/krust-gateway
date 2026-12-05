@@ -580,6 +580,9 @@ fn main() {
     };
     limit::set_max(max_in_flight);
     let access_log = env("GW_ACCESS_LOG").is_none_or(|v| v != "off");
+    if access_log {
+        access_log::start();
+    }
     let metrics_port: u16 = env("GW_METRICS_PORT").map_or(9091, |p| p.parse().expect("GW_METRICS_PORT must be a port"));
 
     let config = Arc::new(ArcSwap::from_pointee(Snapshot::default()));
@@ -662,6 +665,7 @@ fn main() {
         grace.as_secs()
     );
     server.run(pingora::server::RunArgs { shutdown_signal: Box::new(shutdown::Draining { drain }) });
+    access_log::flush();
     info!("gw-proxy stopped");
 }
 

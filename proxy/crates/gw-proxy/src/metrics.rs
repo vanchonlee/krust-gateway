@@ -46,6 +46,8 @@ pub struct Metrics {
     pub config_updates: Family<Counter>,
     /// When the last update was applied, in seconds since the epoch.
     pub config_applied_at: Counter,
+    /// Access log lines dropped because stdout was not read fast enough.
+    pub access_log_dropped: Counter,
 }
 
 impl Metrics {
@@ -71,6 +73,7 @@ impl Metrics {
             mirrors: Family::new("gw_mirror_requests_total", "Request copies sent to mirror backends.", "counter"),
             config_updates: Family::new("gw_config_updates_total", "Configuration updates from the controller.", "counter"),
             config_applied_at: Counter::default(),
+            access_log_dropped: Counter::default(),
         }
     }
 
@@ -89,6 +92,12 @@ impl Metrics {
         self.connections.render(&mut out);
         self.mirrors.render(&mut out);
         self.config_updates.render(&mut out);
+        let _ = write!(
+            out,
+            "# HELP gw_access_log_dropped_total Access log lines dropped because stdout was not read fast enough.\n\
+             # TYPE gw_access_log_dropped_total counter\ngw_access_log_dropped_total {}\n",
+            self.access_log_dropped.get()
+        );
         let (in_flight, max) = limit::state();
         gauge(&mut out, "gw_in_flight", "HTTP requests, TLS and TCP connections and UDP sessions in progress.", in_flight);
         gauge(&mut out, "gw_in_flight_limit", "In-flight limit; 0 means none.", max);

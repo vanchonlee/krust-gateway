@@ -26,7 +26,7 @@ python3 test/local/echo.py 9001 & pids+=($!)
 openssl s_server -quiet -www -accept 9443 -cert "$tmp/cert.pem" -key "$tmp/key.pem" >/dev/null 2>&1 & pids+=($!)
 bin/gw-controller -xds-listen 127.0.0.1:18000 -static "test/local/edge.yaml,$tmp/secret.yaml" 2>/tmp/gw-controller.log & pids+=($!)
 GW_NODE_ID=web/edge GW_XDS_ADDRESS=http://127.0.0.1:18000 GW_LISTEN_PORTS=8080,8443/https,8444/tls,8445/https,8446/tcp,8447/udp RUST_LOG=info \
-  GW_DRAIN_SECONDS=2 GW_GRACE_SECONDS=1 proxy/target/debug/gw-proxy 2>/tmp/gw-proxy.log & pids+=($!)
+  GW_DRAIN_SECONDS=2 GW_GRACE_SECONDS=1 proxy/target/debug/gw-proxy >"$tmp/access.log" 2>/tmp/gw-proxy.log & pids+=($!)
 proxy_pid=$!
 
 # Ready once a request goes through to the echo backend.
@@ -113,4 +113,10 @@ check "shutdown: new requests served during the drain after SIGTERM" "200" "$(co
 for _ in $(seq 40); do kill -0 "$proxy_pid" 2>/dev/null || break; sleep 0.5; done
 check "shutdown: listeners closed and the proxy exited after drain and grace" "exited 000" \
   "$(kill -0 "$proxy_pid" 2>/dev/null && echo running || echo exited) $(code /v1/users)"
+# The access log is the proxy's stdout: one JSON object per request, the
+# last one for the request served during the drain.
+check "access log: written up to the last request" "last: GET /v1/users 200" \
+  "$(python3 -c 'import json, sys
+lines = [json.loads(line) for line in open(sys.argv[1])]
+print(len(lines), "lines, last:", lines[-1]["method"], lines[-1]["path"], lines[-1]["status"])' "$tmp/access.log" 2>&1)"
 exit $fail

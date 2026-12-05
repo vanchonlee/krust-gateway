@@ -6,6 +6,19 @@ break the contract or flags.
 
 ## Unreleased
 
+Changed:
+
+- The proxy writes the access log from a thread of its own, every 10 ms,
+  instead of from each request. A request used to wait whenever the
+  container runtime was late reading the proxy's stdout: in the gRPC
+  benchmark that stalled all requests for up to 390 ms a few times a
+  minute (p99.9 of 142 ms, now 20 ms). It also saves a system call per
+  request: 4 to 12% more requests per second with small bodies. If stdout
+  is not read at all, the proxy keeps serving, holds at most 4 MiB of
+  lines and counts the lines it drops in the new metric
+  `gw_access_log_dropped_total`. A proxy that is killed, rather than shut
+  down, can lose its last 10 ms of lines.
+
 Fixed:
 
 - An HTTPRoute and a GRPCRoute with the same namespace and name, attached
