@@ -18,6 +18,9 @@ Changed:
   lines and counts the lines it drops in the new metric
   `gw_access_log_dropped_total`. A proxy that is killed, rather than shut
   down, can lose its last 10 ms of lines.
+- `test/bench` also measures HTTP/2, gRPC, 1 MiB requests and responses,
+  1,000 routes, and memory over a 10 minute run.
+  [docs/benchmark.md](docs/benchmark.md) has the results.
 
 Fixed:
 

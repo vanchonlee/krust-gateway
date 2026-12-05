@@ -12,20 +12,21 @@ script is there so anyone can measure their own.
 
 ## Setup
 
-- One kind node. The proxy, the backend (nginx returning a 3-byte body) and
-  the load generator ([fortio](https://fortio.org)) are each limited to 2
-  CPUs and get CPUs of their own from the kubelet's static CPU manager, a
-  whole core (both hyperthreads) each. The rest of the cluster, and the
-  node's containerd and kubelet, share the remaining core.
-- One Gateway with an HTTP and an HTTPS listener and one HTTPRoute to the
-  backend. The load generator reaches the Gateway through its ClusterIP
-  Service, as a client in the cluster would.
+- One kind node. The proxy, the backend (nginx returning a 3-byte body;
+  fortio's ping server for gRPC) and the load generator
+  ([fortio](https://fortio.org)) are each limited to 2 CPUs and get CPUs of
+  their own from the kubelet's static CPU manager, a whole core (both
+  hyperthreads) each. The rest of the cluster, and the node's containerd
+  and kubelet, share the remaining core.
+- One Gateway with an HTTP, an HTTPS and a gRPC listener, one HTTPRoute and
+  one GRPCRoute to the backend. The load generator reaches the Gateway
+  through its ClusterIP Service, as a client in the cluster would.
 - Both implementations run as their charts install them, with one proxy
   replica and 2 CPUs / 1Gi. Envoy's worker threads are set to 2 to match
   the limit (it defaults to the node's CPUs); pingora-gateway sizes its
   threads from the limit itself. Both write an access log line per request.
-- 64 connections. Every load runs 5 times for 15 s; the table has the
-  median of each number.
+- 64 connections (16 for the 1 MiB bodies). Every load runs 5 times for
+  15 s; the table has the median of each number.
 
 | Run | What it shows |
 | --- | --- |
@@ -33,8 +34,14 @@ script is there so anyone can measure their own.
 | HTTP, keep-alive, 5,000 requests/s | Latency when the proxy is not saturated. |
 | HTTPS, keep-alive, max rate | The same with TLS terminated by the proxy. |
 | HTTP, new connection per request | Cost of accepting a connection. |
+| HTTP/2 over TLS | HTTP/2 from the client, HTTP/1.1 to the backend. |
+| 1 MiB responses, 1 MiB requests | Cost of moving bodies. The backend reads the whole request before it answers. |
+| gRPC unary | fortio's ping through a GRPCRoute: HTTP/2 on both sides. |
+| HTTP, one of 1,000 routes | The first run again after 1,000 more HTTPRoutes, each with its own hostname, to one in the middle. |
 | Directly to the backend | The ceiling: what the load generator and backend do without a proxy. |
-| New HTTPRoute | Time from `kubectl apply` until its path answers 200, polled every 50 ms, 10 routes. |
+| New HTTPRoute | Time from `kubectl apply` until its path answers 200, polled every 50 ms, 10 routes. Measured again with the 1,000 routes in place. |
+| Last of 1,000 routes | Time from `kubectl apply` of all 1,000 returning until the last one answers 200. |
+| Long run | 10 minutes at 5,000 requests/s, the proxy's memory sampled every 30 s. |
 
 "Proxy CPU per request" is the proxy container's CPU time (cgroup
 `usage_usec`) during a run, divided by its requests.
@@ -42,80 +49,138 @@ script is there so anyone can measure their own.
 ## Results
 
 2026-12-05, AMD Ryzen 5 PRO 2400GE (4 cores, 8 threads), 14 GB, Linux 6.5,
-kind v0.33.0 (Kubernetes v1.37.0), Gateway API v1.7.0. 0.2.2 is 0.2.1 with
-the two changes described [below](#what-was-tuned); it was measured as a
-local build of its source, just before the release. The published 0.2.2
-images, measured the same way afterwards, were within 2% of it in
-requests/s and CPU per request in every run (16,890 requests/s and 115 µs
-with HTTP keep-alive).
+kind v0.33.0 (Kubernetes v1.37.0), Gateway API v1.7.0. The first column is
+the published 0.2.2 images. The second is 0.2.2 with one change that is not
+released yet, the [buffered access log](#what-was-tuned), measured as a
+local build.
 
-| | pingora-gateway 0.2.2 | pingora-gateway 0.2.1 | Envoy Gateway v1.10.0 |
+| | pingora-gateway 0.2.2 | 0.2.2 + buffered access log | Envoy Gateway v1.10.0 |
 |---|---|---|---|
 | **HTTP, keep-alive, max rate** | | | |
-| requests/s | 17,026 | 14,536 | 10,510 |
-| p50 latency | 3.73 ms | 4.32 ms | 5.99 ms |
-| p99 latency | 5.94 ms | 6.95 ms | 8.33 ms |
-| p99.9 latency | 9.63 ms | 14.27 ms | 14.13 ms |
-| proxy CPU per request | 114 µs | 134 µs | 190 µs |
+| requests/s | 16,957 | 18,979 | 10,483 |
+| p50 latency | 3.71 ms | 3.33 ms | 6.14 ms |
+| p99 latency | 5.92 ms | 5.37 ms | 9.27 ms |
+| p99.9 latency | 12.24 ms | 10.95 ms | 12.56 ms |
+| proxy CPU per request | 114 µs | 105 µs | 191 µs |
 | **HTTP, keep-alive, 5,000 requests/s** | | | |
-| p50 latency | 0.57 ms | 0.58 ms | 0.61 ms |
-| p99 latency | 1.00 ms | 2.43 ms | 1.90 ms |
-| p99.9 latency | 3.94 ms | 16.30 ms | 9.95 ms |
-| proxy CPU per request | 143 µs | 155 µs | 190 µs |
+| p50 latency | 0.57 ms | 0.57 ms | 0.62 ms |
+| p99 latency | 1.00 ms | 1.00 ms | 2.96 ms |
+| p99.9 latency | 4.68 ms | 3.54 ms | 12.00 ms |
+| proxy CPU per request | 142 µs | 130 µs | 191 µs |
 | **HTTPS (TLS terminated), keep-alive, max rate** | | | |
-| requests/s | 14,880 | 12,952 | 9,793 |
-| p50 latency | 4.20 ms | 4.91 ms | 6.42 ms |
-| p99 latency | 6.89 ms | 7.83 ms | 8.91 ms |
-| p99.9 latency | 13.31 ms | 13.05 ms | 16.66 ms |
-| proxy CPU per request | 131 µs | 152 µs | 205 µs |
+| requests/s | 14,697 | 16,404 | 10,043 |
+| p50 latency | 4.20 ms | 3.89 ms | 6.35 ms |
+| p99 latency | 6.83 ms | 6.14 ms | 8.81 ms |
+| p99.9 latency | 13.58 ms | 14.96 ms | 19.12 ms |
+| proxy CPU per request | 131 µs | 122 µs | 200 µs |
 | **HTTP, new connection per request, max rate** | | | |
-| requests/s | 9,216 | 8,484 | 5,885 |
-| p50 latency | 6.56 ms | 7.43 ms | 10.92 ms |
-| p99 latency | 13.93 ms | 13.43 ms | 23.86 ms |
-| p99.9 latency | 18.59 ms | 17.51 ms | 24.94 ms |
-| proxy CPU per request | 205 µs | 228 µs | 336 µs |
+| requests/s | 9,216 | 9,595 | 5,940 |
+| p50 latency | 6.54 ms | 6.42 ms | 10.72 ms |
+| p99 latency | 13.87 ms | 13.85 ms | 24.08 ms |
+| p99.9 latency | 27.46 ms | 20.84 ms | 27.95 ms |
+| proxy CPU per request | 205 µs | 196 µs | 330 µs |
+| **HTTP/2 over TLS, max rate** | | | |
+| requests/s | 13,198 | 14,544 | 8,675 |
+| p50 latency | 4.61 ms | 4.31 ms | 7.29 ms |
+| p99 latency | 9.82 ms | 9.15 ms | 10.95 ms |
+| p99.9 latency | 24.35 ms | 13.11 ms | 15.14 ms |
+| proxy CPU per request | 144 µs | 135 µs | 232 µs |
+| **1 MiB responses, 16 connections** | | | |
+| requests/s | 897 | 893 | 706 |
+| p50 latency | 17.92 ms | 17.94 ms | 22.62 ms |
+| p99 latency | 32.19 ms | 31.81 ms | 30.37 ms |
+| p99.9 latency | 46.01 ms | 38.43 ms | 50.57 ms |
+| proxy CPU per request | 2,220 µs | 2,234 µs | 2,815 µs |
+| **1 MiB requests, 16 connections** | | | |
+| requests/s | 813 | 799 | 700 |
+| p50 latency | 20.16 ms | 19.58 ms | 22.83 ms |
+| p99 latency | 37.93 ms | 41.15 ms | 37.81 ms |
+| p99.9 latency | 47.42 ms | 73.35 ms | 53.42 ms |
+| proxy CPU per request | 2,300 µs | 2,408 µs | 2,811 µs |
+| **gRPC unary, max rate** | | | |
+| requests/s | 8,431 | 9,401 | 7,458 |
+| p50 latency | 7.13 ms | 6.68 ms | 8.41 ms |
+| p99 latency | 14.78 ms | 13.49 ms | 15.14 ms |
+| p99.9 latency | 141.95 ms | 19.54 ms | 25.54 ms |
+| proxy CPU per request | 220 µs | 208 µs | 265 µs |
+| **HTTP, keep-alive, max rate, one of 1,000 routes** | | | |
+| requests/s | 16,481 | 18,484 | 9,995 |
+| p50 latency | 3.81 ms | 3.43 ms | 6.40 ms |
+| p99 latency | 5.99 ms | 5.63 ms | 9.21 ms |
+| p99.9 latency | 14.63 ms | 8.09 ms | 14.79 ms |
+| proxy CPU per request | 117 µs | 108 µs | 200 µs |
 | **Other** | | | |
-| proxy memory after the runs | 41 MiB | 22 MiB | 23 MiB |
-| new HTTPRoute serving, median (max) | 170 ms (320 ms) | 180 ms (220 ms) | 200 ms (220 ms) |
+| proxy memory after the first six runs | 43 MiB | 47 MiB | 23 MiB |
+| proxy memory over 10 minutes at 5,000 requests/s | 47 → 51 MiB | 58 → 56 MiB | 25 → 26 MiB |
+| proxy memory with 1,000 routes | 77 MiB | 90 MiB | 95 MiB |
+| new HTTPRoute serving, median (max) | 180 ms (220 ms) | 180 ms (210 ms) | 200 ms (260 ms) |
+| the same with 1,000 routes | 290 ms (380 ms) | 290 ms (650 ms) | 490 ms (1,550 ms) |
+| last of 1,000 routes serving, after `kubectl apply` returned | 150 ms | 130 ms | 880 ms |
 
-No run had a response other than 200. Directly to the backend, the load
-generator reached about 102,000 requests/s with keep-alive and 11,100 with a
-new connection per request, in all three runs.
+No run had a failed request, and the 10 minute run had none in 3.0 million.
+Directly to the backend, the load generator reached about 101,000
+requests/s with keep-alive, 11,100 with a new connection per request,
+23,400 with HTTP/2 (h2c), 2,400 with 1 MiB responses, 1,300 with 1 MiB
+requests and 25,000 with gRPC, in all three measurements.
 
 ## What to make of it
 
 - **Throughput and CPU per request are the solid numbers.** Between the 5
-  repetitions of a run the request rate varied by 3 to 8%.
-- **Do not compare the p99.9 values.** The machine also ran another
+  repetitions of a run the request rate varied by 1 to 11%.
+- **Read the p99.9 values with care.** The machine also ran another
   Kubernetes cluster during the measurement. The static CPU manager keeps
   the kind cluster's own pods off the measured CPUs, but not the machine's
   other processes, and a scheduling trace showed them taking a measured CPU
   for some milliseconds a few times a minute. At 5,000 requests/s that
   moved one run's p99.9 anywhere between 2 and 100 ms, for the same proxy.
-  The medians above still carry some of it. p50 and p99 at the fixed rate
-  are closer to what the proxies themselves add: about 0.6 ms and 1 to
-  2.5 ms.
+  The medians above still carry some of it. The one p99.9 that is the
+  proxy's own doing is 0.2.2's 142 ms with gRPC; see
+  [the access log](#what-was-tuned) below.
 - **Most of a request's CPU is not the proxy's code.** A profile of
   pingora-gateway at the maximum rate has 46% of the proxy's CPU time in
   the kernel (the pod network: veth, conntrack, packet filtering), about
   40% in Pingora, tokio, the allocator and the HTTP parser, and about 5%
   in this project's routing and filters. A different CNI or node moves
   every number here.
-- **The ceiling is far away with keep-alive, close without.** The backend
-  and load generator do six times the rate of the fastest keep-alive run,
-  so they are not what is measured there. With a new connection per
-  request they reach 11,100 requests/s on their own, not far above the
-  9,216 through the proxy, so that run may understate what the faster
-  proxy could do.
-- **This is one workload.** One route, a tiny response, no filters, one
-  backend pod. Large bodies, many routes, HTTP/2 or gRPC are not covered.
+- **Large bodies cost the same in both.** A 1 MiB body takes 2.2 to 2.8 ms
+  of proxy CPU either way, most of it copying in the kernel, and the two
+  proxies are 15 to 25% apart in requests/s instead of 60 to 80%. What a
+  proxy does per request matters less the bigger the request.
+- **The number of routes does not slow requests down.** With 1,000 more
+  HTTPRoutes, a request to one of them costs 3% more CPU than with a single
+  route. Each 1,000 routes cost the pingora-gateway proxy about 35 to
+  45 MiB, and a new route takes about 0.1 s longer to serve.
+- **Memory stays flat under steady load.** Over 10 minutes and 3 million
+  requests the proxy's memory moved by a few MiB up or down and did not
+  keep growing. With one route pingora-gateway uses about twice Envoy's
+  memory, which is mimalloc's per-thread caches (see below); with 1,000
+  routes the two are level. Its memory also differs by about 10 MiB
+  between measurements of one build (0.2.2 had 41 to 53 MiB after the
+  first six runs), so the two pingora-gateway columns do not differ in
+  memory: a second, shorter measurement of both had them the other way
+  round.
+- **Some ceilings are close.** The backend and load generator do five
+  times the rate of the fastest keep-alive run, so they are not what is
+  measured there. With a new connection per request they reach 11,100
+  requests/s on their own, and with 1 MiB requests 1,300, not far above
+  what goes through the proxies, so those runs may understate the faster
+  proxy.
+- **HTTP/2 and gRPC numbers are the load generator's too.** fortio uses
+  Go's HTTP/2 client for them, which is slower than its own HTTP/1.1
+  client: compare these runs between the proxies, not with the HTTP/1.1
+  runs.
+- **This is still a narrow workload.** No filters, one backend pod, 2
+  CPUs, a pod network on one node. WebSocket, many backends, and TLS to
+  the backend are not covered.
 - **Envoy Gateway is not Envoy at its best**, only Envoy Gateway as
   installed by its chart with the thread count matched. Its proxy is
   configured for much more than this test uses.
 
 ## What was tuned
 
-A profile of v0.2.1 pointed at two things that cost nothing to change:
+A profile of v0.2.1 pointed at two things that cost nothing to change.
+With them, v0.2.2 forwards 17,000 requests/s at 114 µs of CPU each where
+v0.2.1, measured the same way, did 14,500 at 134 µs.
 
 - **Allocator.** 14% of the proxy's CPU time was in glibc's malloc and
   free, part of it waiting for locks: Pingora moves requests between
@@ -127,9 +192,27 @@ A profile of v0.2.1 pointed at two things that cost nothing to change:
   codegen unit the compiler optimizes across them. Another +10%. The
   release build takes longer.
 
-Tried and dropped: writing the access log from a separate thread instead of
-on the request path. It saved a `write` per request but cost more in
-waking the other thread; over repeated runs it was 4% slower.
+The gRPC run then showed a third, which is not in a release yet:
+
+- **Access log.** Up to 0.2.2 a request writes its access log line to
+  stdout itself. Stdout is a pipe to the container runtime, and when the
+  runtime reads it late, the write blocks: a packet capture and a
+  scheduling trace of the gRPC run showed both worker threads asleep in
+  that write for 50 to 390 ms, a few times a minute, with every request
+  waiting. (In this setup the runtime shares one core with the rest of the
+  cluster, which makes it late more often than usual; a busy node or a
+  log rotation does the same.) Requests now only append their line to a
+  queue, and a thread of its own writes the queue to stdout every 10 ms.
+  gRPC's p99.9 went from 142 to 20 ms, and with one `write` per batch
+  instead of one per request, throughput went up 4 to 12% in the runs
+  with small bodies. If nothing reads stdout at all, the proxy keeps
+  serving, keeps at most 4 MiB of lines and counts the ones it drops in
+  `gw_access_log_dropped_total`. A proxy that is killed, rather than shut
+  down, can lose its last 10 ms of lines.
+
+An earlier attempt at this woke the writing thread for every line, and was
+4% slower than writing on the request path. Waking it once per batch is
+what makes it cheaper.
 
 ## Run it
 
@@ -149,7 +232,8 @@ docker build -f build/proxy.Dockerfile -t pingora-gateway-proxy:next .
 PROXY_IMAGE=pingora-gateway-proxy:next test/bench/run.sh pingora
 ```
 
-Each run takes about 12 minutes and deletes its cluster afterwards. If the
+Each run takes about 35 minutes and deletes its cluster afterwards (`SOAK=0
+ROUTES=0` skips the long run and the 1,000 routes). If the
 machine runs anything else, keep it off the measured CPUs for the duration
 (the script prints which they are), for example with systemd's
 `AllowedCPUs=` on the other services, or expect the tail latencies to

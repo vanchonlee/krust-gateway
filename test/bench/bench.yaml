@@ -4,10 +4,12 @@ apiVersion: v1
 kind: Namespace
 metadata: {name: bench}
 ---
-# The backend: nginx answering every request with a short body, given as
-# much CPU as a proxy so it is not what limits a run. Requests equal limits
-# and the CPUs are whole, here and for the load generator, so each gets
-# CPUs of its own from the kubelet's static CPU manager (see run.sh).
+# The backend: nginx answering every request with a short body (/1m with a
+# 1 MiB file, /upload after reading the request's body), over HTTP/1.1 or
+# h2c, given as much CPU as a proxy so it is not what limits a run.
+# Requests equal limits and the CPUs are whole, here and for the load
+# generator, so each gets CPUs of its own from the kubelet's static CPU
+# manager (see run.sh).
 apiVersion: v1
 kind: ConfigMap
 metadata: {namespace: bench, name: backend}
@@ -17,10 +19,22 @@ data:
     events { worker_connections 4096; }
     http {
       access_log off;
+      sendfile on;
       keepalive_requests 1000000;
+      client_max_body_size 2m;
       server {
         listen 8080 reuseport;
+        http2 on;
         location / { default_type text/plain; return 200 "ok\n"; }
+        location = /1m { default_type application/octet-stream; alias /tmp/1m; }
+        # Reads the whole request body, then answers: proxying to the
+        # location above makes nginx read it first, and it is not sent on.
+        location = /upload {
+          client_body_buffer_size 2m;
+          proxy_pass_request_body off;
+          proxy_set_header Content-Length "";
+          proxy_pass http://127.0.0.1:8080/;
+        }
       }
     }
 ---
@@ -29,6 +43,8 @@ kind: Deployment
 metadata: {namespace: bench, name: backend}
 spec:
   replicas: 1
+  # There are no CPUs for a second pod during a rolling update.
+  strategy: {type: Recreate}
   selector: {matchLabels: {app: backend}}
   template:
     metadata: {labels: {app: backend}}
@@ -36,7 +52,8 @@ spec:
       containers:
       - name: nginx
         image: nginx:1.31.10-alpine
-        args: [nginx, -c, /etc/bench/nginx.conf, -g, daemon off;]
+        command: [sh, -c]
+        args: ['head -c 1048576 /dev/urandom >/tmp/1m && exec nginx -c /etc/bench/nginx.conf -g "daemon off;"']
         ports: [{containerPort: 8080}]
         resources:
           requests: {cpu: "2", memory: 256Mi}
@@ -51,6 +68,35 @@ metadata: {namespace: bench, name: backend}
 spec:
   selector: {app: backend}
   ports: [{name: http, port: 8080}]
+---
+# The gRPC backend: fortio's ping service. run.sh starts it in place of
+# nginx for the gRPC runs, so it gets the same CPUs.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {namespace: bench, name: grpc-backend}
+spec:
+  replicas: 0
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: grpc-backend}}
+  template:
+    metadata: {labels: {app: grpc-backend}}
+    spec:
+      containers:
+      - name: fortio-server
+        image: fortio/fortio:1.77.0
+        args: [server]
+        ports: [{containerPort: 8079}]
+        resources:
+          requests: {cpu: "2", memory: 256Mi}
+          limits: {cpu: "2", memory: 256Mi}
+        readinessProbe: {tcpSocket: {port: 8079}, periodSeconds: 2}
+---
+apiVersion: v1
+kind: Service
+metadata: {namespace: bench, name: grpc-backend}
+spec:
+  selector: {app: grpc-backend}
+  ports: [{name: grpc, port: 8079, appProtocol: kubernetes.io/h2c}]
 ---
 # The load generator, also limited to 2 CPUs; run.sh runs `fortio load` in
 # it with kubectl exec.
@@ -94,6 +140,11 @@ spec:
   infrastructure: INFRASTRUCTURE
   listeners:
   - {name: http, port: 80, protocol: HTTP}
+  # gRPC on a listener of its own, so the HTTP runs see no GRPCRoute.
+  - name: grpc
+    port: 8081
+    protocol: HTTP
+    allowedRoutes: {kinds: [{kind: GRPCRoute}]}
   - name: https
     port: 443
     protocol: HTTPS
@@ -103,9 +154,20 @@ apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata: {namespace: bench, name: bench}
 spec:
-  parentRefs: [{name: bench}]
+  parentRefs: [{name: bench, sectionName: http}, {name: bench, sectionName: https}]
   rules:
-  # Only /, so the routes run.sh adds for other paths are the only way
-  # there.
-  - matches: [{path: {type: Exact, value: /}}]
+  # Only these paths, so the routes run.sh adds for other paths are the
+  # only way there.
+  - matches:
+    - {path: {type: Exact, value: /}}
+    - {path: {type: Exact, value: /1m}}
+    - {path: {type: Exact, value: /upload}}
     backendRefs: [{name: backend, port: 8080}]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: GRPCRoute
+metadata: {namespace: bench, name: grpc}
+spec:
+  parentRefs: [{name: bench, sectionName: grpc}]
+  rules:
+  - backendRefs: [{name: grpc-backend, port: 8079}]
