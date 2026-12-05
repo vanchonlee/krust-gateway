@@ -1,28 +1,72 @@
-# pingora-gateway
+<h1 align="center">
+  <img src="docs/img/logo.svg" alt="" width="96"><br>
+  pingora-gateway
+</h1>
 
-[![ci](https://github.com/vanchonlee/pingora-gateway/actions/workflows/ci.yaml/badge.svg)](https://github.com/vanchonlee/pingora-gateway/actions/workflows/ci.yaml)
+<p align="center">
+  <b>A <a href="https://gateway-api.sigs.k8s.io/">Kubernetes Gateway API</a> implementation with a Rust data plane built on <a href="https://github.com/cloudflare/pingora">Pingora</a>.</b>
+</p>
 
-A [Kubernetes Gateway API](https://gateway-api.sigs.k8s.io/) implementation
-with a Go controller and a Rust data plane built on
-[Pingora](https://github.com/cloudflare/pingora).
+<p align="center">
+  <a href="https://github.com/vanchonlee/pingora-gateway/releases/latest"><img src="https://img.shields.io/github/v/release/vanchonlee/pingora-gateway?label=release" alt="Latest release"></a>
+  <a href="https://github.com/vanchonlee/pingora-gateway/actions/workflows/ci.yaml"><img src="https://github.com/vanchonlee/pingora-gateway/actions/workflows/ci.yaml/badge.svg" alt="CI"></a>
+  <a href="docs/conformance.md"><img src="https://img.shields.io/badge/Gateway%20API-v1.7.0%20conformant-326CE5?logo=kubernetes&logoColor=white" alt="Gateway API v1.7.0 conformant"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-blue" alt="License: Apache 2.0"></a>
+  <br>
+  <img src="https://img.shields.io/badge/data%20plane-Rust-000000?logo=rust" alt="Rust data plane">
+  <img src="https://img.shields.io/badge/control%20plane-Go-00ADD8?logo=go&logoColor=white" alt="Go control plane">
+  <a href="https://github.com/vanchonlee/pingora-gateway/stargazers"><img src="https://img.shields.io/github/stars/vanchonlee/pingora-gateway?style=flat" alt="Stars"></a>
+</p>
+
+<p align="center">
+  <a href="#install">Install</a> ·
+  <a href="#what-works">What works</a> ·
+  <a href="#configuration">Configuration</a> ·
+  <a href="docs/conformance.md">Conformance</a> ·
+  <a href="CHANGELOG.md">Changelog</a> ·
+  <a href="CONTRIBUTING.md">Contributing</a>
+</p>
+
+---
+
+The controller (Go) watches Gateways and their routes, compiles them into a
+small protobuf contract (`gw.v1alpha1`) and serves it over delta xDS. One
+proxy Deployment per Gateway (Rust, Pingora) applies it, without restarts.
 
 ```
-Kubernetes ──watch──▶ controller (Go) ──delta xDS, gw.v1alpha1 types──▶ proxy (Rust, Pingora)
+                    ┌──────────────────────┐  delta xDS over TLS ┌─────────────────────────┐
+ Gateway, *Route,   │  controller (Go)     │ ──────────────────▶ │  proxy (Rust, Pingora)  │ ◀── clients
+ Service, Secret ──▶│  compile, status,    │   gw.v1alpha1       │  one Deployment per     │
+ (watch)            │  provision proxies   │                     │  Gateway, 2+ replicas   │ ──▶ backends
+                    └──────────────────────┘                     └─────────────────────────┘
 ```
 
-The controller compiles Gateways and their routes into a small protobuf
-contract and serves it over delta xDS; one proxy Deployment per Gateway
-applies it. It passes the upstream Gateway API v1.7.0 conformance suite for
-the `GATEWAY-HTTP`, `GATEWAY-GRPC`, `GATEWAY-TLS`, `GATEWAY-TCP` and `GATEWAY-UDP`
-profiles, core and every extended feature it claims, with no test skipped
-([docs/conformance.md](docs/conformance.md)).
+## Highlights
+
+- **Conformant.** Passes the upstream Gateway API v1.7.0 suite for the
+  `GATEWAY-HTTP`, `GATEWAY-GRPC`, `GATEWAY-TLS`, `GATEWAY-TCP` and
+  `GATEWAY-UDP` profiles, core and every extended feature it claims, with no
+  test skipped ([docs/conformance.md](docs/conformance.md)).
+- **Every route type.** HTTPRoute, GRPCRoute, TLSRoute, TCPRoute, UDPRoute,
+  plus BackendTLSPolicy, ListenerSet and ReferenceGrant.
+- **Highly available.** Two proxies per Gateway by default, spread across
+  nodes and zones with a PodDisruptionBudget; on SIGTERM a proxy keeps
+  serving while it leaves the endpoints, then drains. Two controller
+  replicas with leader election; followers keep serving xDS.
+- **Per-Gateway settings.** `GatewayParameters` (`gateway.krust.io`) sets
+  replicas, resources, scheduling and the Service type, per GatewayClass or
+  per Gateway.
+- **Secured control plane.** xDS runs over TLS and each proxy proves its
+  identity with a projected ServiceAccount token, so it only ever gets its
+  own Gateway's config ([xDS security](#xds-security)).
 
 **Status: early (v0.2.0).** Conformance runs on kind in CI; it has also run
 on a small k3s cluster, but not yet in production. The xDS contract
 (`gw.v1alpha1`), the `gateway.krust.io` API and the flags may still change.
 
-This project is not affiliated with or endorsed by Cloudflare; it uses
-Pingora as a library.
+> [!NOTE]
+> This project is not affiliated with or endorsed by Cloudflare; it uses
+> Pingora as a library.
 
 ## Install
 
