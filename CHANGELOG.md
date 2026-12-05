@@ -4,7 +4,7 @@ All notable changes are listed here. The project follows
 [Semantic Versioning](https://semver.org/); before 1.0, minor versions may
 break the contract or flags.
 
-## Unreleased
+## v0.2.2 (2026-12-05)
 
 Changed:
 

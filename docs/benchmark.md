@@ -42,10 +42,11 @@ script is there so anyone can measure their own.
 ## Results
 
 2026-12-05, AMD Ryzen 5 PRO 2400GE (4 cores, 8 threads), 14 GB, Linux 6.5,
-kind v0.33.0 (Kubernetes v1.37.0), Gateway API v1.7.0. "main" is this
-repository after v0.2.1, with the two changes described [below](#what-was-tuned).
+kind v0.33.0 (Kubernetes v1.37.0), Gateway API v1.7.0. 0.2.2 is 0.2.1 with
+the two changes described [below](#what-was-tuned); it was measured as a
+local build of its source, just before the release.
 
-| | pingora-gateway main | pingora-gateway 0.2.1 | Envoy Gateway v1.10.0 |
+| | pingora-gateway 0.2.2 | pingora-gateway 0.2.1 | Envoy Gateway v1.10.0 |
 |---|---|---|---|
 | **HTTP, keep-alive, max rate** | | | |
 | requests/s | 17,026 | 14,536 | 10,510 |
