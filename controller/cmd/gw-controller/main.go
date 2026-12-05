@@ -42,7 +42,7 @@ import (
 	"github.com/vanchonlee/pingora-gateway/controller/internal/xdsauth"
 )
 
-// version is set at build time (-ldflags "-X main.version=0.2.0"); "dev"
+// version is set at build time (-ldflags "-X main.version=0.2.1"); "dev"
 // for local builds.
 var version = "dev"
 
@@ -74,6 +74,7 @@ type options struct {
 	proxyReplicas    int
 	leaderElect      bool
 	leaderElectionID string
+	checkReachable   bool
 }
 
 func main() {
@@ -97,6 +98,7 @@ func main() {
 	flag.BoolVar(&o.leaderElect, "leader-elect", true, "with several replicas, only the one holding a Lease in -namespace writes proxies and status; all serve xDS")
 	flag.StringVar(&o.leaderElectionID, "leader-election-id", "pingora-gateway-controller", "name of that Lease; differs between controllers with different -controller-name in one namespace")
 	flag.IntVar(&o.proxyReplicas, "proxy-replicas", 2, "proxy pods per Gateway")
+	flag.BoolVar(&o.checkReachable, "check-reachable", true, "report a new Gateway Programmed only once the controller can connect to its proxy Service's cluster IP (for at most 30s after the proxy is available)")
 	flag.StringVar(&o.proxyNodes, "proxy-node-selector", "", "node selector of proxy pods, as comma-separated key=value pairs")
 	flag.Parse()
 	if *showVersion {
@@ -247,6 +249,9 @@ func run(o options) error {
 				return false
 			}
 		},
+	}
+	if o.checkReachable {
+		r.Reach = controller.DialReach
 	}
 	if err := r.SetupWithManager(mgr); err != nil {
 		return err

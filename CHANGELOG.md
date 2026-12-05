@@ -4,6 +4,20 @@ All notable changes are listed here. The project follows
 [Semantic Versioning](https://semver.org/); before 1.0, minor versions may
 break the contract or flags.
 
+## v0.2.1 (2026-12-05)
+
+Fixed:
+
+- A new Gateway was reported Programmed as soon as one proxy pod was
+  ready, possibly before kube-proxy had programmed its Service; a client
+  connecting at once could have its first packets dropped and hang. The
+  controller now connects to the Service's cluster IP first
+  (`-check-reachable`, on by default). This made the conformance test
+  TCPRouteWeightedRouting fail now and then.
+- The release's conformance job could not load the published multi-platform
+  images into kind. It now runs as its own workflow, which can also redo the
+  report of an existing release.
+
 ## v0.2.0 (2026-12-05)
 
 Gateway API v1.7.0 conformance on kind, profiles `GATEWAY-HTTP`,

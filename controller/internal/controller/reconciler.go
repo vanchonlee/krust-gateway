@@ -66,6 +66,10 @@ type Reconciler struct {
 	// nil, proxies get neither and reach the xDS server in plaintext.
 	XDSCA       []byte
 	XDSAudience string
+	// Reach, when set, connects to a TCP address. A Gateway is first
+	// reported Programmed once its proxy can be reached through its Service
+	// that way (see reachable); nil skips the check.
+	Reach func(ctx context.Context, address string) error
 	// Published, when set, is closed after the first pass that put every
 	// Gateway in Cache: from then on the cache may be served to proxies.
 	Published chan struct{}
@@ -112,6 +116,10 @@ func (r *Reconciler) leading() bool { return r.Leading == nil || r.Leading() }
 // provisions proxies and writes status.
 func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconcile.Result, error) {
 	requeue := false
+	// unreached is whether a Gateway's proxy is available but cannot be
+	// reached through its Service yet; nothing changes in the cluster when
+	// it can, so the check is repeated on a timer.
+	unreached := false
 	// Decided once, so one pass either writes everything or nothing.
 	lead := r.leading()
 	var params parameters
@@ -321,10 +329,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 			}
 		}
 		ready := proxyReady(dep, svc)
+		if ready && !r.reachable(ctx, gw, dep, svc) {
+			ready, unreached = false, true
+		}
 		for k, v := range out.ListenerSetStatuses {
 			setStatus[k] = listenerSetResult{status: v, ready: ready}
 		}
-		status := gatewayStatus(gw, out, dep, svc, r.Kinds.ListenerSet)
+		status := gatewayStatus(gw, out, ready, svc, r.Kinds.ListenerSet)
 		applyAddresses(&status, gw, plan, ready)
 		if invalidParams != "" {
 			rejectGateway(&status, gw, gwv1.GatewayReasonInvalidParameters, invalidParams)
@@ -411,6 +422,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 		// A write lost a race with another change; its watch event may
 		// already have been handled, so try again shortly.
 		return reconcile.Result{RequeueAfter: 200 * time.Millisecond}, nil
+	}
+	if unreached {
+		return reconcile.Result{RequeueAfter: reachRetry}, nil
 	}
 	return reconcile.Result{}, nil
 }

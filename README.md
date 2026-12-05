@@ -60,7 +60,7 @@ proxy Deployment per Gateway (Rust, Pingora) applies it, without restarts.
   identity with a projected ServiceAccount token, so it only ever gets its
   own Gateway's config ([xDS security](#xds-security)).
 
-**Status: early (v0.2.0).** Conformance runs on kind in CI; it has also run
+**Status: early (v0.2.1).** Conformance runs on kind in CI; it has also run
 on a small k3s cluster, but not yet in production. The xDS contract
 (`gw.v1alpha1`), the `gateway.krust.io` API and the flags may still change.
 
@@ -86,19 +86,19 @@ an `install.yaml` rendered from it. The controller runs in
 
    ```sh
    helm install pingora-gateway oci://ghcr.io/vanchonlee/charts/pingora-gateway \
-     --version 0.2.0 --namespace pingora-gateway-system --create-namespace
+     --version 0.2.1 --namespace pingora-gateway-system --create-namespace
    ```
 
    or without Helm:
 
    ```sh
-   kubectl apply -f https://github.com/vanchonlee/pingora-gateway/releases/download/v0.2.0/install.yaml
+   kubectl apply -f https://github.com/vanchonlee/pingora-gateway/releases/download/v0.2.1/install.yaml
    ```
 
 3. A Gateway and a route:
 
    ```sh
-   kubectl apply -f https://raw.githubusercontent.com/vanchonlee/pingora-gateway/v0.2.0/deploy/kind/smoke.yaml
+   kubectl apply -f https://raw.githubusercontent.com/vanchonlee/pingora-gateway/v0.2.1/deploy/kind/smoke.yaml
    kubectl -n smoke wait gateway/edge --for=condition=Programmed
    kubectl -n smoke port-forward svc/pingora-edge 8080:80 &
    curl -s localhost:8080/ | grep -i x-gateway
@@ -192,6 +192,7 @@ Controller flags (`gw-controller -h` lists them all; the chart sets them from it
 | `-xds-address` | `https://pingora-gateway-controller.pingora-gateway-system:18000` | How proxies reach the controller. |
 | `-gateway-namespaces`, `-backend-namespaces` | all | Limit what is watched, so RBAC can be Roles. |
 | `-proxy-replicas` | 2 | Proxy pods per Gateway. |
+| `-check-reachable` | true | Report a new Gateway Programmed only once the controller can connect to its proxy Service's cluster IP, so clients that use the address at once are not dropped while kube-proxy catches up; given up 30 s after the proxy is available. |
 | `-leader-elect`, `-leader-election-id` | true, `pingora-gateway-controller` | With several controller replicas, the holder of this Lease writes proxies and status; all serve xDS. |
 | `-proxy-cpu`, `-proxy-memory`, `-proxy-node-selector` | none | Proxy pod resources and placement. |
 | `-xds-insecure` | false | Plaintext xDS without token checks; see below. |

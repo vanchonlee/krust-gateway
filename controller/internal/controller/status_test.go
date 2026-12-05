@@ -38,7 +38,7 @@ func TestGatewayStatusProgrammedWhenProxyIsReady(t *testing.T) {
 	gw := testGateway(gwv1.Listener{Name: "http", Port: 80, Protocol: gwv1.HTTPProtocolType})
 	out := compile.Compile(compile.Input{Gateway: gw})
 
-	st := gatewayStatus(gw, out, nil, nil, false)
+	st := gatewayStatus(gw, out, false, nil, false)
 	if c := cond(st.Conditions, "Programmed"); c.Status != metav1.ConditionFalse {
 		t.Errorf("Programmed without proxy: %+v", c)
 	}
@@ -48,7 +48,7 @@ func TestGatewayStatusProgrammedWhenProxyIsReady(t *testing.T) {
 
 	dep, svc := readyProxy()
 	gw.Status = st
-	st = gatewayStatus(gw, out, dep, svc, false)
+	st = gatewayStatus(gw, out, proxyReady(dep, svc), svc, false)
 	if c := cond(st.Conditions, "Programmed"); c.Status != metav1.ConditionTrue {
 		t.Errorf("Programmed with ready proxy: %+v", c)
 	}
@@ -75,7 +75,7 @@ func TestInvalidRouteKinds(t *testing.T) {
 		AllowedRoutes: &gwv1.AllowedRoutes{Kinds: []gwv1.RouteGroupKind{{Kind: "HTTPRoute"}, {Kind: "FooRoute"}}},
 	})
 	dep, svc := readyProxy()
-	st := gatewayStatus(gw, compile.Compile(compile.Input{Gateway: gw}), dep, svc, false)
+	st := gatewayStatus(gw, compile.Compile(compile.Input{Gateway: gw}), proxyReady(dep, svc), svc, false)
 	l := st.Listeners[0]
 	if c := cond(l.Conditions, "ResolvedRefs"); c.Status != metav1.ConditionFalse || c.Reason != "InvalidRouteKinds" {
 		t.Errorf("ResolvedRefs %+v", c)
@@ -150,7 +150,7 @@ func TestGatewayWithSomeInvalidListenersIsAcceptedWithReason(t *testing.T) {
 		gwv1.Listener{Name: "http", Port: 80, Protocol: gwv1.HTTPProtocolType},
 		gwv1.Listener{Name: "invalid", Port: 1111, Protocol: "INVALID"},
 	)
-	st := gatewayStatus(gw, compile.Compile(compile.Input{Gateway: gw}), nil, nil, false)
+	st := gatewayStatus(gw, compile.Compile(compile.Input{Gateway: gw}), false, nil, false)
 	if c := cond(st.Conditions, "Accepted"); c.Status != metav1.ConditionTrue || c.Reason != "ListenersNotValid" {
 		t.Errorf("Accepted %+v", c)
 	}
@@ -161,7 +161,7 @@ func TestGatewayWithSomeInvalidListenersIsAcceptedWithReason(t *testing.T) {
 
 func TestTerminatingTLSListenerWithoutCertsIsNotServed(t *testing.T) {
 	gw := testGateway(gwv1.Listener{Name: "tls", Port: 443, Protocol: gwv1.TLSProtocolType})
-	st := gatewayStatus(gw, compile.Compile(compile.Input{Gateway: gw}), nil, nil, false)
+	st := gatewayStatus(gw, compile.Compile(compile.Input{Gateway: gw}), false, nil, false)
 	l := st.Listeners[0]
 	if c := cond(l.Conditions, "ResolvedRefs"); c.Status != metav1.ConditionFalse || c.Reason != "InvalidCertificateRef" {
 		t.Errorf("ResolvedRefs %+v", c)
@@ -180,7 +180,7 @@ func TestConflictedListenersAreNotAccepted(t *testing.T) {
 		gwv1.Listener{Name: "https", Port: 80, Protocol: gwv1.HTTPSProtocolType},
 	)
 	dep, svc := readyProxy()
-	st := gatewayStatus(gw, compile.Compile(compile.Input{Gateway: gw}), dep, svc, false)
+	st := gatewayStatus(gw, compile.Compile(compile.Input{Gateway: gw}), proxyReady(dep, svc), svc, false)
 	for _, l := range st.Listeners {
 		for _, typ := range []string{"Accepted", "Programmed"} {
 			if c := cond(l.Conditions, typ); c.Status != metav1.ConditionFalse || c.Reason != "ProtocolConflict" {
@@ -220,7 +220,7 @@ func TestListenerSetStatus(t *testing.T) {
 		return out.ListenerSetStatuses[types.NamespacedName{Namespace: ls.Namespace, Name: ls.Name}]
 	}
 
-	gst := gatewayStatus(gw, out, dep, svc, true)
+	gst := gatewayStatus(gw, out, proxyReady(dep, svc), svc, true)
 	if gst.AttachedListenerSets == nil || *gst.AttachedListenerSets != 1 {
 		t.Errorf("attachedListenerSets %v, want 1", gst.AttachedListenerSets)
 	}
@@ -263,7 +263,7 @@ func TestListenerSetStatus(t *testing.T) {
 func TestGatewayResolvedRefsForTheBackendClientCertificate(t *testing.T) {
 	gw := &gwv1.Gateway{ObjectMeta: metav1.ObjectMeta{Namespace: "web", Name: "edge", Generation: 1}}
 	resolved := func(out compile.Output) *metav1.Condition {
-		st := gatewayStatus(gw, out, nil, nil, false)
+		st := gatewayStatus(gw, out, false, nil, false)
 		return meta.FindStatusCondition(st.Conditions, string(gwv1.GatewayConditionResolvedRefs))
 	}
 	if c := resolved(compile.Output{}); c != nil {
@@ -274,7 +274,7 @@ func TestGatewayResolvedRefsForTheBackendClientCertificate(t *testing.T) {
 		t.Errorf("valid: %+v", c)
 	}
 	problem := &compile.GatewayProblem{Reason: gwv1.GatewayReasonInvalidClientCertificateRef, Message: "missing"}
-	st := gatewayStatus(gw, compile.Output{BackendClientCert: problem}, nil, nil, false)
+	st := gatewayStatus(gw, compile.Output{BackendClientCert: problem}, false, nil, false)
 	c := meta.FindStatusCondition(st.Conditions, string(gwv1.GatewayConditionResolvedRefs))
 	if c == nil || c.Status != metav1.ConditionFalse || c.Reason != string(problem.Reason) {
 		t.Errorf("invalid: %+v", c)

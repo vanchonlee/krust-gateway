@@ -100,15 +100,15 @@ func servedCount(statuses []compile.ListenerStatus) (anyServed, allServed bool) 
 	return anyServed, allServed
 }
 
-// gatewayStatus builds a Gateway's status from its compiled output and the
-// state of its proxy. listenerSets is whether the cluster serves
-// ListenerSets; without them status.attachedListenerSets is left unset.
-func gatewayStatus(gw *gwv1.Gateway, out compile.Output, dep *appsv1.Deployment, svc *corev1.Service,
+// gatewayStatus builds a Gateway's status from its compiled output, whether
+// its proxy serves traffic, and its proxy Service. listenerSets is whether
+// the cluster serves ListenerSets; without them status.attachedListenerSets
+// is left unset.
+func gatewayStatus(gw *gwv1.Gateway, out compile.Output, ready bool, svc *corev1.Service,
 	listenerSets bool) gwv1.GatewayStatus {
 	gen := gw.Generation
 	st := *gw.Status.DeepCopy()
 	st.Addresses = gatewayAddresses(svc)
-	ready := proxyReady(dep, svc)
 	st.Listeners = listenerStatuses(gw.Spec.Listeners, out.ListenerStatuses, st.Listeners, ready, gen)
 
 	anyServed, allServed := servedCount(out.ListenerStatuses)
