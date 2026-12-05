@@ -41,6 +41,20 @@ if [[ -n ${PROXY_IMAGE:-} ]]; then LABEL=${LABEL:-${PROXY_IMAGE##*:}}; fi
 RESULT="$OUT/$IMPL${LABEL:+-$LABEL}.json"
 
 log() { echo "== $*" >&2; }
+# Downloads right after the cluster's network comes up fail now and then.
+retry() {
+  for _ in 1 2 3 4 5; do
+    "$@" && return
+    sleep 5
+  done
+  "$@"
+}
+# Downloads a chart and prints its file.
+chart() {
+  rm -rf "$OUT/chart" && mkdir -p "$OUT/chart"
+  retry helm pull "$1" --version "$2" -d "$OUT/chart" >/dev/null
+  echo "$OUT"/chart/*.tgz
+}
 
 kind delete cluster --name "$CLUSTER" >/dev/null 2>&1 || true
 rm -f "$OUT/fortio.log"
@@ -70,13 +84,13 @@ EOF
 log "installing $IMPL"
 case $IMPL in
 pingora)
-  kubectl apply --server-side -f "https://github.com/kubernetes-sigs/gateway-api/releases/download/$GWAPI_VERSION/standard-install.yaml" >/dev/null
+  retry kubectl apply --server-side -f "https://github.com/kubernetes-sigs/gateway-api/releases/download/$GWAPI_VERSION/standard-install.yaml" >/dev/null
   images=()
   if [[ -n ${PROXY_IMAGE:-} ]]; then
     kind load docker-image --name "$CLUSTER" "$PROXY_IMAGE" >/dev/null
     images=(--set "proxy.image.repository=${PROXY_IMAGE%:*}" --set "proxy.image.tag=${PROXY_IMAGE##*:}")
   fi
-  helm install pingora-gateway oci://ghcr.io/vanchonlee/charts/pingora-gateway --version "$PINGORA_VERSION" \
+  helm install pingora-gateway "$(chart oci://ghcr.io/vanchonlee/charts/pingora-gateway "$PINGORA_VERSION")" \
     --namespace pingora-gateway-system --create-namespace --wait --timeout 5m "${images[@]}" >/dev/null
   CLASS=pingora
   INFRA='{parametersRef: {group: gateway.krust.io, kind: GatewayParameters, name: bench}}'
@@ -90,7 +104,7 @@ spec:
   ;;
 envoy-gateway)
   # Envoy Gateway's chart brings the Gateway API CRDs it is built for.
-  helm install eg oci://docker.io/envoyproxy/gateway-helm --version "$EG_VERSION" \
+  helm install eg "$(chart oci://docker.io/envoyproxy/gateway-helm "$EG_VERSION")" \
     --namespace envoy-gateway-system --create-namespace --wait --timeout 5m >/dev/null
   kubectl apply -f - >/dev/null <<'EOF'
 apiVersion: gateway.networking.k8s.io/v1

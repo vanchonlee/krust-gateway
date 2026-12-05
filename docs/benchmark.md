@@ -44,7 +44,10 @@ script is there so anyone can measure their own.
 2026-12-05, AMD Ryzen 5 PRO 2400GE (4 cores, 8 threads), 14 GB, Linux 6.5,
 kind v0.33.0 (Kubernetes v1.37.0), Gateway API v1.7.0. 0.2.2 is 0.2.1 with
 the two changes described [below](#what-was-tuned); it was measured as a
-local build of its source, just before the release.
+local build of its source, just before the release. The published 0.2.2
+images, measured the same way afterwards, were within 2% of it in
+requests/s and CPU per request in every run (16,890 requests/s and 115 µs
+with HTTP keep-alive).
 
 | | pingora-gateway 0.2.2 | pingora-gateway 0.2.1 | Envoy Gateway v1.10.0 |
 |---|---|---|---|
