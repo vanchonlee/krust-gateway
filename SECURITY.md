@@ -5,7 +5,7 @@
 Please do not open a public issue for security problems. Report them
 privately through GitHub's
 [private vulnerability reporting](https://github.com/vanchonlee/pingora-gateway/security/advisories/new)
-for this repository.
+for this repository, or by email to security@krust.io.
 
 Include what you found, how to reproduce it, and the version or commit. You
 should get an answer within a week.

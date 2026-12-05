@@ -47,6 +47,8 @@ spec:
         - -url=https://github.com/vanchonlee/pingora-gateway
         - -version=IMPLEMENTATION_VERSION
         - -contact=@vanchonlee
+        # Required in reports from Gateway API v1.8, whose suite has the
+        # flag: - -security-contact=security@krust.io
         volumeMounts:
         - {name: report, mountPath: /report}
       volumes:
