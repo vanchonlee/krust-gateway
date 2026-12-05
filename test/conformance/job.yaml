@@ -1,6 +1,7 @@
-# Runs the conformance suite inside the cluster. FEATURES is replaced by
-# run.sh. The suite creates and deletes namespaces and Gateway API objects,
-# so it needs cluster-admin; this exists only in the local kind cluster.
+# Runs the conformance suite inside the cluster; run.sh fills in the
+# features, the implementation version and the report directory. The suite
+# creates and deletes namespaces and Gateway API objects, so it needs
+# cluster-admin; this exists only in the local kind cluster.
 apiVersion: v1
 kind: Namespace
 metadata: {name: gw-conformance}
@@ -39,3 +40,15 @@ spec:
         # externalIP whatever it is), and kind's kube-dns cluster IP.
         - -usable-address=172.18.255.200
         - -unusable-address=10.96.0.10
+        # The report, as submitted to conformance/reports upstream.
+        - -report-output=/report/report.yaml
+        - -organization=vanchonlee
+        - -project=pingora-gateway
+        - -url=https://github.com/vanchonlee/pingora-gateway
+        - -version=IMPLEMENTATION_VERSION
+        - -contact=@vanchonlee
+        volumeMounts:
+        - {name: report, mountPath: /report}
+      volumes:
+      - name: report
+        hostPath: {path: REPORT_DIR, type: Directory}

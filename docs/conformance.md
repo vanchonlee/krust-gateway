@@ -36,6 +36,14 @@ BackendTLSPolicy, a client certificate for backends, static and empty
 addresses, infrastructure labels and annotations (and refused
 parametersRefs), and 421 for misdirected requests on HTTPS listeners.
 
+The run writes the suite's report to `.kind/conformance-report.yaml`:
+every profile's core and extended results are `success`, none skipped. CI
+runs the suite on every push to main (artifact `conformance`), and the
+release workflow runs it against the published images and attaches the
+report to the GitHub Release as `standard-<tag>-default-report.yaml`, the
+name upstream `conformance/reports` expects. `CONTROLLER_IMAGE` and
+`PROXY_IMAGE` make `run.sh` use given images instead of building them.
+
 Skipped: only Mesh (23 tests, not a goal). The suite gets
 `-usable-address` and `-unusable-address` for GatewayStaticAddresses (see
 `test/conformance/job.yaml`).

@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -31,3 +32,46 @@ jobs:
       - run: make test
       - run: make e2e-local
       - run: helm lint --strict charts/pingora-gateway
+
+  # The upstream Gateway API conformance suite on kind (test/conformance).
+  # About half an hour, most of it building the proxy, so it runs on main
+  # and on demand rather than on every pull request.
+  conformance:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # git describe names the version in the report
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: controller/go.mod
+          cache-dependency-path: '**/go.sum'
+      - uses: dtolnay/rust-toolchain@1.93
+      - uses: azure/setup-helm@v4
+      - uses: helm/kind-action@v1
+        with:
+          install_only: true
+      # build/proxy.Dockerfile builds offline from proxy/vendor.
+      - run: cd proxy && cargo vendor --locked --versioned-dirs vendor >/dev/null
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: build/proxy.Dockerfile
+          load: true
+          tags: pingora-gateway-proxy:ci
+          cache-from: type=gha,scope=proxy
+          cache-to: type=gha,scope=proxy,mode=max
+      - run: test/conformance/run.sh
+        env:
+          PROXY_IMAGE: pingora-gateway-proxy:ci
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: conformance
+          path: |
+            .kind/conformance.log
+            .kind/conformance-report.yaml
+          if-no-files-found: ignore

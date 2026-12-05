@@ -27,6 +27,11 @@ break the contract or flags.
   loadBalancerClass), referenced from a GatewayClass or a Gateway. Node
   ports, once given, are kept. An invalid reference is InvalidParameters;
   such a Gateway keeps being served. `install.yaml` now includes the CRD.
+- Conformance in CI: on every push to main, and in the release workflow
+  against the published images, whose report is attached to the GitHub
+  Release. `test/conformance/run.sh` writes the suite's report, fails when
+  a test fails, and takes `CONTROLLER_IMAGE`, `PROXY_IMAGE` and
+  `CONFORMANCE_VERSION`.
 
 ## v0.2.0 (2026-12-04)
 
