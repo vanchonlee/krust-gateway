@@ -29,7 +29,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 
 IMPL=${1:?usage: test/bench/run.sh pingora|envoy-gateway}
-PINGORA_VERSION=${PINGORA_VERSION:-0.2.2}
+PINGORA_VERSION=${PINGORA_VERSION:-0.2.3}
 EG_VERSION=${EG_VERSION:-v1.10.0}
 GWAPI_VERSION=${GWAPI_VERSION:-v1.7.0}
 DURATION=${DURATION:-15s}

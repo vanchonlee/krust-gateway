@@ -49,73 +49,73 @@ script is there so anyone can measure their own.
 ## Results
 
 2026-12-05, AMD Ryzen 5 PRO 2400GE (4 cores, 8 threads), 14 GB, Linux 6.5,
-kind v0.33.0 (Kubernetes v1.37.0), Gateway API v1.7.0. The first column is
-the published 0.2.2 images. The second is 0.2.2 with one change that is not
-released yet, the [buffered access log](#what-was-tuned), measured as a
-local build.
+kind v0.33.0 (Kubernetes v1.37.0), Gateway API v1.7.0. 0.2.3 is 0.2.2
+with the [buffered access log](#what-was-tuned); it was measured as a local
+build of its source, just before the release. 0.2.2 is the published
+images.
 
-| | pingora-gateway 0.2.2 | 0.2.2 + buffered access log | Envoy Gateway v1.10.0 |
+| | pingora-gateway 0.2.3 | pingora-gateway 0.2.2 | Envoy Gateway v1.10.0 |
 |---|---|---|---|
 | **HTTP, keep-alive, max rate** | | | |
-| requests/s | 16,957 | 18,979 | 10,483 |
-| p50 latency | 3.71 ms | 3.33 ms | 6.14 ms |
-| p99 latency | 5.92 ms | 5.37 ms | 9.27 ms |
-| p99.9 latency | 12.24 ms | 10.95 ms | 12.56 ms |
-| proxy CPU per request | 114 µs | 105 µs | 191 µs |
+| requests/s | 18,979 | 16,957 | 10,483 |
+| p50 latency | 3.33 ms | 3.71 ms | 6.14 ms |
+| p99 latency | 5.37 ms | 5.92 ms | 9.27 ms |
+| p99.9 latency | 10.95 ms | 12.24 ms | 12.56 ms |
+| proxy CPU per request | 105 µs | 114 µs | 191 µs |
 | **HTTP, keep-alive, 5,000 requests/s** | | | |
 | p50 latency | 0.57 ms | 0.57 ms | 0.62 ms |
 | p99 latency | 1.00 ms | 1.00 ms | 2.96 ms |
-| p99.9 latency | 4.68 ms | 3.54 ms | 12.00 ms |
-| proxy CPU per request | 142 µs | 130 µs | 191 µs |
+| p99.9 latency | 3.54 ms | 4.68 ms | 12.00 ms |
+| proxy CPU per request | 130 µs | 142 µs | 191 µs |
 | **HTTPS (TLS terminated), keep-alive, max rate** | | | |
-| requests/s | 14,697 | 16,404 | 10,043 |
-| p50 latency | 4.20 ms | 3.89 ms | 6.35 ms |
-| p99 latency | 6.83 ms | 6.14 ms | 8.81 ms |
-| p99.9 latency | 13.58 ms | 14.96 ms | 19.12 ms |
-| proxy CPU per request | 131 µs | 122 µs | 200 µs |
+| requests/s | 16,404 | 14,697 | 10,043 |
+| p50 latency | 3.89 ms | 4.20 ms | 6.35 ms |
+| p99 latency | 6.14 ms | 6.83 ms | 8.81 ms |
+| p99.9 latency | 14.96 ms | 13.58 ms | 19.12 ms |
+| proxy CPU per request | 122 µs | 131 µs | 200 µs |
 | **HTTP, new connection per request, max rate** | | | |
-| requests/s | 9,216 | 9,595 | 5,940 |
-| p50 latency | 6.54 ms | 6.42 ms | 10.72 ms |
-| p99 latency | 13.87 ms | 13.85 ms | 24.08 ms |
-| p99.9 latency | 27.46 ms | 20.84 ms | 27.95 ms |
-| proxy CPU per request | 205 µs | 196 µs | 330 µs |
+| requests/s | 9,595 | 9,216 | 5,940 |
+| p50 latency | 6.42 ms | 6.54 ms | 10.72 ms |
+| p99 latency | 13.85 ms | 13.87 ms | 24.08 ms |
+| p99.9 latency | 20.84 ms | 27.46 ms | 27.95 ms |
+| proxy CPU per request | 196 µs | 205 µs | 330 µs |
 | **HTTP/2 over TLS, max rate** | | | |
-| requests/s | 13,198 | 14,544 | 8,675 |
-| p50 latency | 4.61 ms | 4.31 ms | 7.29 ms |
-| p99 latency | 9.82 ms | 9.15 ms | 10.95 ms |
-| p99.9 latency | 24.35 ms | 13.11 ms | 15.14 ms |
-| proxy CPU per request | 144 µs | 135 µs | 232 µs |
+| requests/s | 14,544 | 13,198 | 8,675 |
+| p50 latency | 4.31 ms | 4.61 ms | 7.29 ms |
+| p99 latency | 9.15 ms | 9.82 ms | 10.95 ms |
+| p99.9 latency | 13.11 ms | 24.35 ms | 15.14 ms |
+| proxy CPU per request | 135 µs | 144 µs | 232 µs |
 | **1 MiB responses, 16 connections** | | | |
-| requests/s | 897 | 893 | 706 |
-| p50 latency | 17.92 ms | 17.94 ms | 22.62 ms |
-| p99 latency | 32.19 ms | 31.81 ms | 30.37 ms |
-| p99.9 latency | 46.01 ms | 38.43 ms | 50.57 ms |
-| proxy CPU per request | 2,220 µs | 2,234 µs | 2,815 µs |
+| requests/s | 893 | 897 | 706 |
+| p50 latency | 17.94 ms | 17.92 ms | 22.62 ms |
+| p99 latency | 31.81 ms | 32.19 ms | 30.37 ms |
+| p99.9 latency | 38.43 ms | 46.01 ms | 50.57 ms |
+| proxy CPU per request | 2,234 µs | 2,220 µs | 2,815 µs |
 | **1 MiB requests, 16 connections** | | | |
-| requests/s | 813 | 799 | 700 |
-| p50 latency | 20.16 ms | 19.58 ms | 22.83 ms |
-| p99 latency | 37.93 ms | 41.15 ms | 37.81 ms |
-| p99.9 latency | 47.42 ms | 73.35 ms | 53.42 ms |
-| proxy CPU per request | 2,300 µs | 2,408 µs | 2,811 µs |
+| requests/s | 799 | 813 | 700 |
+| p50 latency | 19.58 ms | 20.16 ms | 22.83 ms |
+| p99 latency | 41.15 ms | 37.93 ms | 37.81 ms |
+| p99.9 latency | 73.35 ms | 47.42 ms | 53.42 ms |
+| proxy CPU per request | 2,408 µs | 2,300 µs | 2,811 µs |
 | **gRPC unary, max rate** | | | |
-| requests/s | 8,431 | 9,401 | 7,458 |
-| p50 latency | 7.13 ms | 6.68 ms | 8.41 ms |
-| p99 latency | 14.78 ms | 13.49 ms | 15.14 ms |
-| p99.9 latency | 141.95 ms | 19.54 ms | 25.54 ms |
-| proxy CPU per request | 220 µs | 208 µs | 265 µs |
+| requests/s | 9,401 | 8,431 | 7,458 |
+| p50 latency | 6.68 ms | 7.13 ms | 8.41 ms |
+| p99 latency | 13.49 ms | 14.78 ms | 15.14 ms |
+| p99.9 latency | 19.54 ms | 141.95 ms | 25.54 ms |
+| proxy CPU per request | 208 µs | 220 µs | 265 µs |
 | **HTTP, keep-alive, max rate, one of 1,000 routes** | | | |
-| requests/s | 16,481 | 18,484 | 9,995 |
-| p50 latency | 3.81 ms | 3.43 ms | 6.40 ms |
-| p99 latency | 5.99 ms | 5.63 ms | 9.21 ms |
-| p99.9 latency | 14.63 ms | 8.09 ms | 14.79 ms |
-| proxy CPU per request | 117 µs | 108 µs | 200 µs |
+| requests/s | 18,484 | 16,481 | 9,995 |
+| p50 latency | 3.43 ms | 3.81 ms | 6.40 ms |
+| p99 latency | 5.63 ms | 5.99 ms | 9.21 ms |
+| p99.9 latency | 8.09 ms | 14.63 ms | 14.79 ms |
+| proxy CPU per request | 108 µs | 117 µs | 200 µs |
 | **Other** | | | |
-| proxy memory after the first six runs | 43 MiB | 47 MiB | 23 MiB |
-| proxy memory over 10 minutes at 5,000 requests/s | 47 → 51 MiB | 58 → 56 MiB | 25 → 26 MiB |
-| proxy memory with 1,000 routes | 77 MiB | 90 MiB | 95 MiB |
-| new HTTPRoute serving, median (max) | 180 ms (220 ms) | 180 ms (210 ms) | 200 ms (260 ms) |
-| the same with 1,000 routes | 290 ms (380 ms) | 290 ms (650 ms) | 490 ms (1,550 ms) |
-| last of 1,000 routes serving, after `kubectl apply` returned | 150 ms | 130 ms | 880 ms |
+| proxy memory after the first six runs | 47 MiB | 43 MiB | 23 MiB |
+| proxy memory over 10 minutes at 5,000 requests/s | 58 → 56 MiB | 47 → 51 MiB | 25 → 26 MiB |
+| proxy memory with 1,000 routes | 90 MiB | 77 MiB | 95 MiB |
+| new HTTPRoute serving, median (max) | 180 ms (210 ms) | 180 ms (220 ms) | 200 ms (260 ms) |
+| the same with 1,000 routes | 290 ms (650 ms) | 290 ms (380 ms) | 490 ms (1,550 ms) |
+| last of 1,000 routes serving, after `kubectl apply` returned | 130 ms | 150 ms | 880 ms |
 
 No run had a failed request, and the 10 minute run had none in 3.0 million.
 Directly to the backend, the load generator reached about 101,000
@@ -192,9 +192,9 @@ v0.2.1, measured the same way, did 14,500 at 134 µs.
   codegen unit the compiler optimizes across them. Another +10%. The
   release build takes longer.
 
-The gRPC run then showed a third, which is not in a release yet:
+The gRPC run then showed a third, changed in v0.2.3:
 
-- **Access log.** Up to 0.2.2 a request writes its access log line to
+- **Access log.** Up to 0.2.2 a request wrote its access log line to
   stdout itself. Stdout is a pipe to the container runtime, and when the
   runtime reads it late, the write blocks: a packet capture and a
   scheduling trace of the gRPC run showed both worker threads asleep in
