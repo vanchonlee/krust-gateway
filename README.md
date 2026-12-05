@@ -60,6 +60,11 @@ proxy Deployment per Gateway (Rust, Pingora) applies it, without restarts.
 - **Secured control plane.** xDS runs over TLS and each proxy proves its
   identity with a projected ServiceAccount token, so it only ever gets its
   own Gateway's config ([xDS security](#xds-security)).
+- **Measured.** With 2 CPUs a proxy forwards about 17,000 HTTP requests/s
+  on a small test machine, at 114 µs of CPU per request, and adds about
+  0.6 ms at the median. [docs/benchmark.md](docs/benchmark.md) has the
+  method, a comparison with Envoy Gateway on the same setup, and the limits
+  of both.
 
 **Status: early (v0.2.2).** Conformance runs on kind in CI; it has also run
 on a small k3s cluster, but not yet in production. The xDS contract
