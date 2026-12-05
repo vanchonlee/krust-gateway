@@ -18,22 +18,24 @@ See [Build](README.md#build) for the tool versions. Before sending a pull
 request:
 
 ```sh
-make check-gen   # controller/gen matches api/
+make check-gen   # controller/gen, controller/api and the CRDs are up to date
 make lint        # buf lint, go vet, clippy -D warnings
 make test
 make e2e-local   # controller, proxy and an echo backend on this machine
 ```
 
 Changes that affect routing or status should also pass
-`test/conformance/run.sh` (needs Docker, kind and Helm). CI runs everything above
-except the conformance suite.
+`test/conformance/run.sh` (needs Docker, kind and Helm). CI runs everything
+above on pull requests, and the conformance suite on pushes to main.
 
 ## Releases
 
 Pushing a tag `vX.Y.Z` runs `.github/workflows/release.yaml`: images,
 chart, `install.yaml`, the GitHub Release (notes from this version's section
 of [CHANGELOG.md](CHANGELOG.md)), then an install of the published chart on
-kind. Tag `vX.Y.Z-rc.N` first to try it as a prerelease.
+kind, and the conformance suite against the published images, whose report
+is attached to the release. Tag `vX.Y.Z-rc.N` first to try it as a
+prerelease.
 
 ## Guidelines
 

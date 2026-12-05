@@ -1,5 +1,7 @@
 # pingora-gateway
 
+[![ci](https://github.com/vanchonlee/pingora-gateway/actions/workflows/ci.yaml/badge.svg)](https://github.com/vanchonlee/pingora-gateway/actions/workflows/ci.yaml)
+
 A [Kubernetes Gateway API](https://gateway-api.sigs.k8s.io/) implementation
 with a Go controller and a Rust data plane built on
 [Pingora](https://github.com/cloudflare/pingora).
@@ -12,11 +14,12 @@ The controller compiles Gateways and their routes into a small protobuf
 contract and serves it over delta xDS; one proxy Deployment per Gateway
 applies it. It passes the upstream Gateway API v1.7.0 conformance suite for
 the `GATEWAY-HTTP`, `GATEWAY-GRPC`, `GATEWAY-TLS`, `GATEWAY-TCP` and `GATEWAY-UDP`
-profiles with the features it claims
+profiles, core and every extended feature it claims, with no test skipped
 ([docs/conformance.md](docs/conformance.md)).
 
-**Status: early (v0.2.0).** Tested on kind, not yet run in production. The
-xDS contract (`gw.v1alpha1`) and the flags may still change.
+**Status: early (v0.2.0).** Conformance runs on kind in CI; it has also run
+on a small k3s cluster, but not yet in production. The xDS contract
+(`gw.v1alpha1`), the `gateway.krust.io` API and the flags may still change.
 
 This project is not affiliated with or endorsed by Cloudflare; it uses
 Pingora as a library.
@@ -57,24 +60,23 @@ an `install.yaml` rendered from it. The controller runs in
    curl -s localhost:8080/ | grep -i x-gateway
    ```
 
-Each Gateway gets a Deployment and a Service named `pingora-<gateway>` in its
-namespace. Chart values (proxy resources and placement, watched namespaces,
-pull secrets) are listed in
+Each Gateway gets a Deployment, a PodDisruptionBudget and a Service named
+`pingora-<gateway>` in its namespace. Chart values (controller and proxy
+replicas, proxy resources and placement, watched namespaces, pull secrets)
+are listed in
 [charts/pingora-gateway/values.yaml](charts/pingora-gateway/values.yaml):
 `helm show values oci://ghcr.io/vanchonlee/charts/pingora-gateway`.
-
-While the GHCR packages are private, pulls need a Secret: set
-`imagePullSecrets` for the controller and `proxy.imagePullSecrets` for the
-proxies, whose Secret must exist in every Gateway namespace.
 
 ### From source on kind
 
 Needs Docker, [kind](https://kind.sigs.k8s.io/), kubectl, Helm, Go and Rust
 (see [Build](#build)). `test/conformance/run.sh` builds both images, loads
 them into the kind cluster `pingora-gw`, installs the chart from
-`charts/pingora-gateway` with those images, and runs the conformance suite.
-It only ever uses `.kind/kubeconfig`, never your default kubeconfig. Once it
-has run, `deploy/kind/smoke.yaml` works there as in step 3.
+`charts/pingora-gateway` with those images, runs the conformance suite and
+writes its report to `.kind/conformance-report.yaml`; `CONTROLLER_IMAGE`
+and `PROXY_IMAGE` make it use given images instead. It only ever uses
+`.kind/kubeconfig`, never your default kubeconfig. Once it has run,
+`deploy/kind/smoke.yaml` works there as in step 3.
 
 ## What works
 
@@ -88,7 +90,9 @@ has run, `deploy/kind/smoke.yaml` works there as in step 3.
 | TCPRoute, UDPRoute | Weighted backends; the oldest route on a listener carries its traffic. UDP sessions per client address, ended after 60 s idle. |
 | BackendTLSPolicy | CA bundles or system roots, hostname or subjectAltName checks, conflicts, status. |
 | Proxy | Prometheus metrics, JSON access log, in-flight limit sized from the container's memory. |
-| Not yet | ExternalAuth (rules using it answer 500), session persistence. |
+| Availability | 2 proxies per Gateway by default, rolled out surge-first, spread over nodes and zones, with a PodDisruptionBudget; a stopping proxy drains instead of refusing connections. Controller replicas with leader election, all serving xDS. |
+| Per-Gateway settings | `GatewayParameters` (`gateway.krust.io`): proxy replicas, resources, placement and Service type; see [Configuration](#per-gateway-gatewayparameters). |
+| Not yet | ExternalAuth (rules using it answer 500), session persistence, GatewayListenerFilters, address routability, ClusterTrustBundle. |
 
 Per-feature detail and where each piece lives: [docs/conformance.md](docs/conformance.md).
 
@@ -102,6 +106,7 @@ Per-feature detail and where each piece lives: [docs/conformance.md](docs/confor
 | `controller/internal/xds` | Go | Delta xDS server on go-control-plane, one `LinearCache` per Gateway and type. |
 | `controller/internal/xdsauth` | Go | xDS security: CA and server certificate, ServiceAccount token check bound to the node ID. |
 | `controller/internal/controller` | Go | Watches the cluster, provisions proxies, writes status. |
+| `controller/api/v1alpha1` | Go | The `gateway.krust.io` API (GatewayParameters); its CRD is generated into the chart. |
 | `controller/cmd/gw-controller` | Go | Controller binary. |
 | `controller/gen` | Go | Generated from `api/`. Committed; `make check-gen` keeps it in sync. |
 | `proxy/crates/gw-model` | Rust | Types generated from `api/` at build time (protox, no protoc needed). |
@@ -109,12 +114,12 @@ Per-feature detail and where each piece lives: [docs/conformance.md](docs/confor
 | `proxy/crates/gw-route` | Rust | What to do with a matched request: respond, or forward where and with which edits. No Pingora, no I/O. |
 | `proxy/crates/gw-xds-client` | Rust | Delta xDS client. |
 | `proxy/crates/gw-proxy` | Rust | Proxy binary on Pingora. |
-| `tools` | Go | Pins `buf`, kept apart so its dependencies never move the controller's. |
+| `tools` | Go | Pins `buf` and `controller-gen`, kept apart so their dependencies never move the controller's. |
 | `test/local` | | Controller, proxy and an echo backend on one machine, checked with curl. |
 | `test/conformance` | Go | Upstream conformance suite as a Job in kind. Own module. |
-| `charts/pingora-gateway` | Helm | The controller chart; releases also render it to `install.yaml`. |
+| `charts/pingora-gateway` | Helm | The controller chart and the `gateway.krust.io` CRDs; releases also render it to `install.yaml`. |
 | `build`, `deploy/kind` | | Dockerfiles; a smoke-test Gateway. |
-| `.github/workflows` | | CI, and the release: images, chart and `install.yaml`. |
+| `.github/workflows` | | CI (conformance on main), and the release: images, chart, `install.yaml` and the conformance report. |
 
 ## Build
 
@@ -122,7 +127,7 @@ Needs Go (the version in `controller/go.mod`; `GOTOOLCHAIN=auto` fetches it),
 Rust 1.88+, and clang + cmake for BoringSSL.
 
 ```sh
-make gen        # regenerate controller/gen from api/
+make gen        # regenerate controller/gen from api/, and the CRDs from controller/api
 make lint       # buf lint, go vet, clippy -D warnings
 make test
 make build

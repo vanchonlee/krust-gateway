@@ -4,40 +4,11 @@ All notable changes are listed here. The project follows
 [Semantic Versioning](https://semver.org/); before 1.0, minor versions may
 break the contract or flags.
 
-## Unreleased
-
-- Proxies of each Gateway run 2 replicas by default (`-proxy-replicas`,
-  chart value `proxy.replicas`), with a PodDisruptionBudget (one pod at a
-  time), rollouts that start a new pod before stopping an old one, and
-  topology spread over nodes and zones. The controller needs RBAC for
-  `policy/poddisruptionbudgets` (in the chart).
-- The proxy shuts down without refusing connections: after SIGTERM it keeps
-  accepting for `GW_DRAIN_SECONDS` (5), then gives requests in flight
-  `GW_GRACE_SECONDS` (15); it used to close its listeners at once and wait
-  up to 300 s. Proxy pods get terminationGracePeriodSeconds 30.
-- Controller leader election (`-leader-elect`, on by default; Lease
-  `-leader-election-id` in the controller's namespace). Every replica
-  compiles and serves xDS, so proxies may use any; only the leader writes
-  proxy objects and status, and a new leader writes what changed while it
-  followed. The chart runs 2 replicas with a PodDisruptionBudget (value
-  `replicas`) and grants the Lease and events in the release namespace.
-- GatewayParameters (`gateway.krust.io/v1alpha1`, CRD in the chart): proxy
-  replicas, resources, node selector, tolerations, affinity, priority class
-  and Service (type, annotations, externalTrafficPolicy,
-  loadBalancerClass), referenced from a GatewayClass or a Gateway. Node
-  ports, once given, are kept. An invalid reference is InvalidParameters;
-  such a Gateway keeps being served. `install.yaml` now includes the CRD.
-- Conformance in CI: on every push to main, and in the release workflow
-  against the published images, whose report is attached to the GitHub
-  Release. `test/conformance/run.sh` writes the suite's report, fails when
-  a test fails, and takes `CONTROLLER_IMAGE`, `PROXY_IMAGE` and
-  `CONFORMANCE_VERSION`.
-
-## v0.2.0 (2026-12-04)
+## v0.2.0 (2026-12-05)
 
 Gateway API v1.7.0 conformance on kind, profiles `GATEWAY-HTTP`,
 `GATEWAY-GRPC`, `GATEWAY-TLS`, `GATEWAY-TCP` and `GATEWAY-UDP`: 147 tests
-pass, 0 fail; the 23 skipped are Mesh.
+pass, 0 fail, none skipped in those profiles (the 23 skipped are Mesh).
 
 Breaking:
 
@@ -67,11 +38,40 @@ Added:
   Service (AddressNotUsable if another Service holds it); an empty value
   reports the cluster IP; other types are UnsupportedAddress.
 - `spec.infrastructure` labels and annotations on the proxy ServiceAccount,
-  Deployment, pods and Service. A parametersRef is refused
-  (InvalidParameters): the controller takes no parameters.
+  Deployment, pods and Service. A parametersRef to anything but a
+  GatewayParameters (below) is refused (InvalidParameters).
 - 421 Misdirected Request when, on an HTTPS port, the request's Host
   selects another listener than the TLS SNI.
 - The proxy readiness probe checks the metrics port, open on every Gateway.
+
+Availability, per-Gateway settings and CI:
+
+- Proxies of each Gateway run 2 replicas by default (`-proxy-replicas`,
+  chart value `proxy.replicas`), with a PodDisruptionBudget (one pod at a
+  time), rollouts that start a new pod before stopping an old one, and
+  topology spread over nodes and zones. The controller needs RBAC for
+  `policy/poddisruptionbudgets` (in the chart).
+- The proxy shuts down without refusing connections: after SIGTERM it keeps
+  accepting for `GW_DRAIN_SECONDS` (5), then gives requests in flight
+  `GW_GRACE_SECONDS` (15); it used to close its listeners at once and wait
+  up to 300 s. Proxy pods get terminationGracePeriodSeconds 30.
+- Controller leader election (`-leader-elect`, on by default; Lease
+  `-leader-election-id` in the controller's namespace). Every replica
+  compiles and serves xDS, so proxies may use any; only the leader writes
+  proxy objects and status, and a new leader writes what changed while it
+  followed. The chart runs 2 replicas with a PodDisruptionBudget (value
+  `replicas`) and grants the Lease and events in the release namespace.
+- GatewayParameters (`gateway.krust.io/v1alpha1`, CRD in the chart): proxy
+  replicas, resources, node selector, tolerations, affinity, priority class
+  and Service (type, annotations, externalTrafficPolicy,
+  loadBalancerClass), referenced from a GatewayClass or a Gateway. Node
+  ports, once given, are kept. An invalid reference is InvalidParameters;
+  such a Gateway keeps being served. `install.yaml` now includes the CRD.
+- Conformance in CI: on every push to main, and in the release workflow
+  against the published images, whose report is attached to the GitHub
+  Release. `test/conformance/run.sh` writes the suite's report, fails when
+  a test fails, and takes `CONTROLLER_IMAGE`, `PROXY_IMAGE` and
+  `CONFORMANCE_VERSION`.
 
 Not done yet: the proxy side of the ExternalAuth filter (rules with it
 answer 500) and of session persistence, GatewayListenerFilters, address
