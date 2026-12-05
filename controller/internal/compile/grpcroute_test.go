@@ -1,6 +1,7 @@
 package compile
 
 import (
+	"slices"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -86,6 +87,25 @@ func TestGRPCPrecedenceAndH2CBackends(t *testing.T) {
 	}
 	if n := out.ListenerStatuses[0].AttachedRoutes; n != 4 {
 		t.Errorf("attachedRoutes %d", n)
+	}
+}
+
+func TestHTTPRouteAndGRPCRouteOfOneNameBothServe(t *testing.T) {
+	out := Compile(Input{
+		Gateway:    gateway(httpListener("http", 80, "")),
+		HTTPRoutes: []*gwv1.HTTPRoute{httpRoute("api")},
+		GRPCRoutes: []*gwv1.GRPCRoute{grpcRoute("api", grpcRule())},
+		Services:   defaultServices(),
+	})
+	var kinds []gwv1alpha1.RouteKind
+	for _, t := range out.HTTPRouteTables {
+		for _, r := range t.Rules {
+			kinds = append(kinds, r.Source.Kind)
+		}
+	}
+	want := []gwv1alpha1.RouteKind{gwv1alpha1.RouteKind_ROUTE_KIND_HTTP_ROUTE, gwv1alpha1.RouteKind_ROUTE_KIND_GRPC_ROUTE}
+	if !slices.Equal(kinds, want) {
+		t.Errorf("rules of kinds %v, want %v", kinds, want)
 	}
 }
 

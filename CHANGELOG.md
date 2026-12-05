@@ -4,6 +4,14 @@ All notable changes are listed here. The project follows
 [Semantic Versioning](https://semver.org/); before 1.0, minor versions may
 break the contract or flags.
 
+## Unreleased
+
+Fixed:
+
+- An HTTPRoute and a GRPCRoute with the same namespace and name, attached
+  to the same listener: only one of the two was served, which one could
+  change between updates, and both reported Accepted. Both are served now.
+
 ## v0.2.2 (2026-12-05)
 
 Changed:

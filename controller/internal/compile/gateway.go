@@ -393,8 +393,13 @@ func httpTables(served map[int]*listenerInfo, entries []tableEntry) []*gwv1alpha
 	for _, port := range slices.Sorted(maps.Keys(hosts)) {
 		for _, host := range slices.Sorted(maps.Keys(hosts[port])) {
 			owner := owningListener(served, port, host)
-			// Best route hostname per route on that listener.
-			best := map[string]*tableEntry{}
+			// Best route hostname per route on that listener. An HTTPRoute
+			// and a GRPCRoute may share a namespace and name.
+			type routeKey struct {
+				grpc bool
+				name string
+			}
+			best := map[routeKey]*tableEntry{}
 			for i := range entries {
 				e := &entries[i]
 				if e.listener != owner || !covers(e.host.effective, host) {
@@ -403,7 +408,7 @@ func httpTables(served map[int]*listenerInfo, entries []tableEntry) []*gwv1alpha
 				if len(e.rules) == 0 {
 					continue
 				}
-				route := e.rules[0].route
+				route := routeKey{e.rules[0].grpc != nil, e.rules[0].route}
 				if b, ok := best[route]; !ok || rankOf(e.host.original).compare(rankOf(b.host.original)) < 0 {
 					best[route] = e
 				}
