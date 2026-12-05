@@ -23,6 +23,7 @@
   <a href="#what-works">What works</a> ·
   <a href="#configuration">Configuration</a> ·
   <a href="docs/conformance.md">Conformance</a> ·
+  <a href="docs/benchmark.md">Benchmark</a> ·
   <a href="CHANGELOG.md">Changelog</a> ·
   <a href="CONTRIBUTING.md">Contributing</a>
 </p>
@@ -146,6 +147,7 @@ Per-feature detail and where each piece lives: [docs/conformance.md](docs/confor
 | --- | --- | --- |
 | `api/gw/v1alpha1` | protobuf | Resources sent over xDS. The only contract between the two sides. |
 | `docs/conformance.md` | | Every Gateway API conformance feature and where it is implemented. |
+| `docs/benchmark.md` | | Data plane benchmark: method, results, and what was tuned. |
 | `controller/internal/compile` | Go | Gateway API → resources. Deterministic, no API server calls. |
 | `controller/internal/xds` | Go | Delta xDS server on go-control-plane, one `LinearCache` per Gateway and type. |
 | `controller/internal/xdsauth` | Go | xDS security: CA and server certificate, ServiceAccount token check bound to the node ID. |
@@ -161,6 +163,7 @@ Per-feature detail and where each piece lives: [docs/conformance.md](docs/confor
 | `tools` | Go | Pins `buf` and `controller-gen`, kept apart so their dependencies never move the controller's. |
 | `test/local` | | Controller, proxy and an echo backend on one machine, checked with curl. |
 | `test/conformance` | Go | Upstream conformance suite as a Job in kind. Own module. |
+| `test/bench` | | Data plane benchmark on kind, also runnable against Envoy Gateway. |
 | `charts/pingora-gateway` | Helm | The controller chart and the `gateway.krust.io` CRDs; releases also render it to `install.yaml`. |
 | `build`, `deploy/kind` | | Dockerfiles; a smoke-test Gateway. |
 | `.github/workflows` | | CI (conformance on main), and the release: images, chart, `install.yaml` and the conformance report. |

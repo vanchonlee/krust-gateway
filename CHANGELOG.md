@@ -4,6 +4,22 @@ All notable changes are listed here. The project follows
 [Semantic Versioning](https://semver.org/); before 1.0, minor versions may
 break the contract or flags.
 
+## Unreleased
+
+Changed:
+
+- The proxy uses mimalloc instead of glibc's allocator and is built with
+  link-time optimization. On the benchmark below it forwards 17% more
+  requests per second with 15% less CPU per request than v0.2.1. It uses
+  about 20 MiB more memory.
+
+Added:
+
+- `test/bench`: a benchmark of the data plane on kind (throughput, latency,
+  CPU per request, memory, route propagation), also runnable against Envoy
+  Gateway. Method and results are in
+  [docs/benchmark.md](docs/benchmark.md).
+
 ## v0.2.1 (2026-12-05)
 
 Fixed:

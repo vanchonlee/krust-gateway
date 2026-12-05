@@ -82,6 +82,12 @@ use metrics::{METRICS, labels};
 use tls::{CertStore, SniCerts};
 use upstream_tls::{SanVerdict, UpstreamTls, UpstreamTlsStore};
 
+// The proxy allocates on one thread and frees on another all the time
+// (requests move between worker threads), which glibc's malloc handles
+// with locks; see docs/benchmark.md.
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 /// Everything the controller sent, as one unit: a request or connection
 /// takes one snapshot and never sees two configurations.
 #[derive(Default)]

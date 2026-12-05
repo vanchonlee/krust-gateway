@@ -24,6 +24,7 @@ fastrand = "2"
 form_urlencoded = "1"
 http = "1"
 log = "0.4"
+mimalloc = { version = "0.1.52", default-features = false }
 pingora = { version = "0.9.1", features = ["proxy", "boringssl"] }
 prost = "0.14"
 prost-build = "0.14"
@@ -33,3 +34,9 @@ regex = "1"
 tokio = { version = "1", features = ["sync", "time", "macros", "rt-multi-thread"] }
 tokio-stream = "0.1"
 tonic = { version = "0.14", features = ["tls-ring"] }
+
+# The proxy is one binary and most of a request's time is spent across
+# crate boundaries (pingora, tokio, http), so let the compiler see it whole.
+[profile.release]
+lto = "fat"
+codegen-units = 1

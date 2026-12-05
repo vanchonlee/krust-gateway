@@ -1,0 +1,111 @@
+# The workload every implementation is measured with; run.sh fills in
+# GATEWAY_CLASS and INFRASTRUCTURE. Everything runs in the namespace bench.
+apiVersion: v1
+kind: Namespace
+metadata: {name: bench}
+---
+# The backend: nginx answering every request with a short body, given as
+# much CPU as a proxy so it is not what limits a run. Requests equal limits
+# and the CPUs are whole, here and for the load generator, so each gets
+# CPUs of its own from the kubelet's static CPU manager (see run.sh).
+apiVersion: v1
+kind: ConfigMap
+metadata: {namespace: bench, name: backend}
+data:
+  nginx.conf: |
+    worker_processes 2;
+    events { worker_connections 4096; }
+    http {
+      access_log off;
+      keepalive_requests 1000000;
+      server {
+        listen 8080 reuseport;
+        location / { default_type text/plain; return 200 "ok\n"; }
+      }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {namespace: bench, name: backend}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: backend}}
+  template:
+    metadata: {labels: {app: backend}}
+    spec:
+      containers:
+      - name: nginx
+        image: nginx:1.31.10-alpine
+        args: [nginx, -c, /etc/bench/nginx.conf, -g, daemon off;]
+        ports: [{containerPort: 8080}]
+        resources:
+          requests: {cpu: "2", memory: 256Mi}
+          limits: {cpu: "2", memory: 256Mi}
+        volumeMounts: [{name: conf, mountPath: /etc/bench}]
+        readinessProbe: {httpGet: {path: /, port: 8080}, periodSeconds: 2}
+      volumes: [{name: conf, configMap: {name: backend}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {namespace: bench, name: backend}
+spec:
+  selector: {app: backend}
+  ports: [{name: http, port: 8080}]
+---
+# The load generator, also limited to 2 CPUs; run.sh runs `fortio load` in
+# it with kubectl exec.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {namespace: bench, name: client}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: client}}
+  template:
+    metadata: {labels: {app: client}}
+    spec:
+      containers:
+      - name: fortio
+        image: fortio/fortio:1.77.0
+        args: [server]
+        resources:
+          requests: {cpu: "2", memory: 512Mi}
+          limits: {cpu: "2", memory: 512Mi}
+---
+# A probe for how fast route changes reach the data plane.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {namespace: bench, name: probe}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: probe}}
+  template:
+    metadata: {labels: {app: probe}}
+    spec:
+      containers:
+      - name: curl
+        image: curlimages/curl:8.23.0
+        command: [sleep, infinity]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata: {namespace: bench, name: bench}
+spec:
+  gatewayClassName: GATEWAY_CLASS
+  infrastructure: INFRASTRUCTURE
+  listeners:
+  - {name: http, port: 80, protocol: HTTP}
+  - name: https
+    port: 443
+    protocol: HTTPS
+    tls: {mode: Terminate, certificateRefs: [{name: bench-tls}]}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: {namespace: bench, name: bench}
+spec:
+  parentRefs: [{name: bench}]
+  rules:
+  # Only /, so the routes run.sh adds for other paths are the only way
+  # there.
+  - matches: [{path: {type: Exact, value: /}}]
+    backendRefs: [{name: backend, port: 8080}]
