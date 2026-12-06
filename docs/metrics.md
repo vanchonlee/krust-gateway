@@ -50,6 +50,7 @@ handshake is done.
 | --- | --- | --- | --- |
 | `gw_http_connections_total` | counter | `port` | Connections accepted. |
 | `gw_http_connections_open` | gauge | `port` | Connections open now. |
+| `gw_http_connections_closed_total` | counter | `port`, `reason` | Connections the proxy closed for a limit: `no_request` (no request header in time after connecting), `idle` (HTTP/1.1, no request in progress for too long) or `evicted` (to make room for a new connection at the connection limit). |
 | `gw_http_connection_requests` | histogram | `port`, `protocol` | Requests served on a connection; for HTTP/2, its streams. `protocol` is `none` for a connection that closed without a request. |
 | `gw_http2_connection_peak_streams` | histogram | `port` | The most streams an HTTP/2 connection had open at once. |
 
@@ -83,7 +84,7 @@ could be reached), `backend_tls`, `io_error` or `overloaded`.
 | --- | --- | --- | --- |
 | `gw_in_flight` | gauge | | HTTP requests, TLS and TCP connections and UDP sessions in progress. |
 | `gw_in_flight_limit` | gauge | | The limit on them; 0 means none. |
-| `gw_overload_rejected_total` | counter | `port`, `kind` | Refused at the limit: HTTP requests (answered 503), connections (closed) and UDP sessions (dropped). `kind` is `http`, `tls`, `tcp` or `udp`. |
+| `gw_overload_rejected_total` | counter | `port`, `kind` | Refused at a limit: HTTP requests (answered 503), connections (closed) and UDP sessions (dropped) at the in-flight limit, with `kind` `http`, `tls`, `tcp` or `udp`; and with `kind` `connection`, connections to HTTP and HTTPS ports at the connection limit when every open one was busy. |
 | `gw_access_log_dropped_total` | counter | | Access log lines dropped because stdout was not read fast enough. |
 
 ## Configuration

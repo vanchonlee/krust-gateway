@@ -44,8 +44,17 @@
 //!   uses that port.
 //! - `GW_ACCESS_LOG`: "off" turns off the JSON access log on stdout (see
 //!   `access_log`).
-//! - `GW_H2_IDLE_SECONDS`: how long an HTTP/2 client connection may have no
-//!   request in progress before the proxy closes it; default 3600, 0 means
+//! - `GW_MAX_CONNECTIONS`: client connections to HTTP and HTTPS ports open
+//!   at once; at the limit a connection without a request in progress is
+//!   closed for each new one, and the new one only if there is none (see
+//!   `conn`). Default from the container's memory limit; 0 means none.
+//! - `GW_HEADER_SECONDS`: how long a new connection has for the header of
+//!   its first request; default 60, 0 means no limit.
+//! - `GW_IDLE_SECONDS`: how long a client connection may have no request in
+//!   progress before the proxy closes it; default 3600, 0 means no limit.
+//!   `GW_H2_IDLE_SECONDS` sets it for HTTP/2 connections alone.
+//! - `GW_SEND_SECONDS`: how long the proxy waits for a client to take more
+//!   of a response before it gives the request up; default 60, 0 means
 //!   no limit.
 //! - `GW_DRAIN_SECONDS`, `GW_GRACE_SECONDS`: after SIGTERM, how long new
 //!   connections are still accepted, then how long requests in flight get
@@ -106,6 +115,8 @@ struct GatewayProxy {
     scheme: Scheme,
     config: Arc<ArcSwap<Snapshot>>,
     access_log: bool,
+    /// See [`SEND_TIMEOUT`]; None for no limit.
+    send_timeout: Option<Duration>,
     /// Counters of the port's requests over HTTP/1.1 and HTTP/2.
     protocols: [Arc<metrics::Counter>; 2],
 }
@@ -141,12 +152,23 @@ struct Ctx {
 /// The error a response filter raises to have Pingora retry the request.
 const RETRY_STATUS: ErrorType = ErrorType::Custom("retry on status");
 
-/// How long an HTTP/2 connection may have no request in progress before the
-/// proxy closes it, unless GW_H2_IDLE_SECONDS says otherwise. Without a
-/// limit, the connection of a client that went away without closing it
-/// would stay for good. An HTTP/1.1 connection between requests is closed
-/// after 60 s, Pingora's default.
-const H2_IDLE_TIMEOUT: Duration = Duration::from_secs(3600);
+/// How long a client connection may have no request in progress before the
+/// proxy closes it, unless GW_IDLE_SECONDS says otherwise. Pingora has no
+/// limit of its own: the connection of a client that went away without
+/// closing it would stay for good. Long enough for the load balancers that
+/// keep connections to their backends (they expect ten minutes or more).
+const IDLE_TIMEOUT: Duration = Duration::from_secs(3600);
+
+/// How long a new connection has for the header of its first request,
+/// unless GW_HEADER_SECONDS says otherwise.
+const HEADER_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// How long a client may leave the proxy unable to write more of a
+/// response, unless GW_SEND_SECONDS says otherwise. Pingora waits without
+/// a limit: a client that asks for a large response and does not read it
+/// would keep its request, a backend connection and a place under the
+/// in-flight limit for as long as it liked.
+const SEND_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Highest number of attempts per request Pingora allows; each rule's own
 /// limit applies below it.
@@ -177,6 +199,7 @@ impl ProxyHttp for GatewayProxy {
 
     async fn request_filter(&self, session: &mut Session, ctx: &mut Ctx) -> Result<bool> {
         ctx.conn = conn::request(session.digest(), session.is_http2());
+        session.set_write_timeout(self.send_timeout);
         if self.access_log {
             let req = session.req_header();
             ctx.method = req.method.to_string();
@@ -621,7 +644,17 @@ fn main() {
     };
     limit::set_max(max_in_flight);
     let access_log = env("GW_ACCESS_LOG").is_none_or(|v| v != "off");
-    let h2_idle = shutdown::seconds(env("GW_H2_IDLE_SECONDS"), "GW_H2_IDLE_SECONDS", H2_IDLE_TIMEOUT);
+    let idle = shutdown::seconds(env("GW_IDLE_SECONDS"), "GW_IDLE_SECONDS", IDLE_TIMEOUT);
+    let h2_idle = shutdown::seconds(env("GW_H2_IDLE_SECONDS"), "GW_H2_IDLE_SECONDS", idle);
+    let send = shutdown::seconds(env("GW_SEND_SECONDS"), "GW_SEND_SECONDS", SEND_TIMEOUT);
+    let limits = conn::Limits {
+        first_request: shutdown::seconds(env("GW_HEADER_SECONDS"), "GW_HEADER_SECONDS", HEADER_TIMEOUT),
+        idle,
+        max: match env("GW_MAX_CONNECTIONS") {
+            Some(v) => v.parse().expect("GW_MAX_CONNECTIONS must be a number, 0 for no limit"),
+            None => conn::default_max(limit::memory_limit()),
+        },
+    };
     if access_log {
         access_log::start();
     }
@@ -669,7 +702,14 @@ fn main() {
             }
         };
         let app = |h2c: bool| {
-            let proxy = GatewayProxy { port, scheme, config: config.clone(), access_log, protocols: METRICS.protocols(port) };
+            let proxy = GatewayProxy {
+                port,
+                scheme,
+                config: config.clone(),
+                access_log,
+                send_timeout: (!send.is_zero()).then_some(send),
+                protocols: METRICS.protocols(port),
+            };
             let mut app = http_proxy(&server.configuration, proxy);
             let mut opts = HttpServerOptions::default();
             opts.h2c = h2c;
@@ -680,8 +720,8 @@ fn main() {
         let counted = match scheme {
             // HTTP/2 with prior knowledge as well as HTTP/1, for gRPC over
             // plaintext; `Counted` tells them apart by the preface.
-            Scheme::Http => conn::Counted::plain(port, app(false), app(true)),
-            Scheme::Https => conn::Counted::new(port, app(false)),
+            Scheme::Http => conn::Counted::plain(port, app(false), app(true), limits),
+            Scheme::Https => conn::Counted::new(port, app(false), limits),
         };
         let mut svc = pingora::services::listening::Service::new(format!("http {port}"), counted);
         match scheme {
@@ -706,10 +746,12 @@ fn main() {
 
     info!("waiting for the first configuration from {endpoint}");
     wait_for_first_snapshot(first_rx);
-    let max = if max_in_flight == 0 { "no limit".to_string() } else { max_in_flight.to_string() };
+    let or_none = |n: u64| if n == 0 { "no limit".to_string() } else { n.to_string() };
     info!(
-        "gw-proxy listening on ports {ports:?}, {threads} threads each; in flight: {max}; metrics port: {metrics_port}; \
-         on SIGTERM: drain {}s, grace {}s",
+        "gw-proxy listening on ports {ports:?}, {threads} threads each; in flight: {}; connections: {}; \
+         metrics port: {metrics_port}; on SIGTERM: drain {}s, grace {}s",
+        or_none(max_in_flight),
+        or_none(limits.max as u64),
         drain.as_secs(),
         grace.as_secs()
     );

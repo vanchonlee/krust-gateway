@@ -63,6 +63,8 @@ pub struct Metrics {
     pub client_connections: Family<Counter>,
     /// Client connections open now, by port.
     pub client_connections_open: Family<Gauge>,
+    /// Connections the proxy closed for a limit, by port and reason.
+    pub client_connections_closed: Family<Counter>,
     /// Requests served on a client connection, by port and protocol ("none"
     /// when it closed without one), recorded when the connection closes.
     pub connection_requests: Family<Histogram<Count>>,
@@ -117,6 +119,11 @@ impl Metrics {
                 "counter",
             ),
             client_connections_open: Family::new("gw_http_connections_open", "Client connections open now.", "gauge"),
+            client_connections_closed: Family::new(
+                "gw_http_connections_closed_total",
+                "Client connections the proxy closed: no request in time, idle, or evicted to make room.",
+                "counter",
+            ),
             connection_requests: Family::new(
                 "gw_http_connection_requests",
                 "Requests (HTTP/2: streams) served on a client connection, recorded when it closes.",
@@ -140,7 +147,7 @@ impl Metrics {
             ),
             rejected: Family::new(
                 "gw_overload_rejected_total",
-                "Requests (503), connections (closed) and UDP sessions (dropped) refused at the in-flight limit.",
+                "Requests (503), connections (closed) and UDP sessions (dropped) refused at the in-flight or connection limit.",
                 "counter",
             ),
             connections: Family::new(
@@ -194,6 +201,7 @@ impl Metrics {
         self.protocols.render(&mut out);
         self.client_connections.render(&mut out);
         self.client_connections_open.render(&mut out);
+        self.client_connections_closed.render(&mut out);
         self.connection_requests.render(&mut out);
         self.http2_peak_streams.render(&mut out);
         self.retries.render(&mut out);
