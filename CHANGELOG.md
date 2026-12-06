@@ -4,6 +4,39 @@ All notable changes are listed here. The project follows
 [Semantic Versioning](https://semver.org/); before 1.0, minor versions may
 break the contract or flags.
 
+## Unreleased
+
+Security:
+
+- **The proxy limits what a client connection may cost.** Pingora, which
+  the proxy is built on, serves Cloudflare behind their own edge; what a
+  proxy that faces clients directly has to enforce, it leaves to the
+  application. Until now a connection could stay for good and there could
+  be any number of them, each holding about 64 KiB: 20,000 quiet
+  connections took 1.2 GiB.
+  - A new connection has 60 s for the header of its first request
+    (`GW_HEADER_SECONDS`), however slowly it sends it. Before, every byte
+    gave it another 60 s.
+  - A connection without a request in progress is closed after an hour
+    (`GW_IDLE_SECONDS`). That was so for HTTP/2 only; **the notes of 0.4.0
+    were wrong to say that HTTP/1.1 connections closed after 60 s between
+    requests: they stayed until the client closed them.**
+  - A response the client does not read is given up after 60 s without
+    progress (`GW_SEND_SECONDS`), for HTTP/2 a stream the client gives no
+    window. Before, such a request kept its backend connection and its
+    place under the in-flight limit for as long as the client liked.
+  - Connections to HTTP and HTTPS ports are limited to one per 256 KiB of
+    the container's memory limit (`GW_MAX_CONNECTIONS`; 4,096 with 1 GiB).
+    At the limit a new connection takes the place of one that has no
+    request in progress, so quiet connections keep nobody out; only when
+    every connection is busy is the new one refused.
+  `gw_http_connections_closed_total` counts the connections closed for
+  these reasons, and `gw_overload_rejected_total{kind="connection"}` the
+  refused ones.
+- `test/local/hostile.py` plays the clients these limits are for, and the
+  HTTP/2 ones Pingora already handles (streams reset in a row, a header
+  that never ends, more streams than allowed), as part of `make e2e-local`.
+
 ## v0.4.0 (2026-12-06)
 
 Security:
@@ -36,7 +69,9 @@ Security:
   HTTP/1 itself.
 - **An HTTP/2 connection without a request in progress is closed after an
   hour**, so the connection of a client that vanished does not stay
-  forever. HTTP/1.1 connections already close after 60 s between requests.
+  forever. (These notes said here that HTTP/1.1 connections already
+  closed after 60 s between requests. They did not; the release after
+  0.4.0 closes them.)
   `GW_H2_IDLE_SECONDS` on the proxy changes the hour; 0 means no limit.
 - A `vulnerabilities` workflow scans the Go and Rust dependencies on every
   change to them, and the latest release's images every week.

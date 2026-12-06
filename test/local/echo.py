@@ -3,6 +3,7 @@ and every UDP datagram to the same port number with "echo: " and the datagram.
 
 Query parameters for timeout and retry tests:
   delay=<ms>                 wait before answering
+  size=<bytes>               answer with a body of that many bytes
   fail=<n>&key=<k>           answer 500 (or status=<code>) to the first n
                              requests that carry key k
 
@@ -36,6 +37,8 @@ class Echo(BaseHTTPRequestHandler):
             if n <= int(q["fail"]):
                 status = int(q.get("status", "500"))
         body = f"{self.command} {self.path}\n{self.headers}".encode()
+        if "size" in q:
+            body = b"x" * int(q["size"])
         self.send_response(status)
         self.send_header("content-type", "text/plain")
         self.send_header("content-length", str(len(body)))
