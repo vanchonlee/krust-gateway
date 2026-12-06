@@ -61,13 +61,13 @@ proxy Deployment per Gateway (Rust, Pingora) applies it, without restarts.
 - **Secured control plane.** xDS runs over TLS and each proxy proves its
   identity with a projected ServiceAccount token, so it only ever gets its
   own Gateway's config ([xDS security](#xds-security)).
-- **Measured.** With 2 CPUs a proxy forwards about 19,000 HTTP requests/s
-  on a small test machine, at 105 µs of CPU per request, and adds about
+- **Measured.** With 2 CPUs a proxy forwards about 17,500 HTTP requests/s
+  on a small test machine, at 114 µs of CPU per request, and adds about
   0.6 ms at the median. [docs/benchmark.md](docs/benchmark.md) has the
   method, a comparison with Envoy Gateway on the same setup, and the limits
   of both.
 
-**Status: early (v0.3.0).** Conformance runs on kind in CI; it has also run
+**Status: early (v0.4.0).** Conformance runs on kind in CI; it has also run
 on a small k3s cluster, but not yet in production. The xDS contract
 (`gw.v1alpha1`), the `gateway.krust.io` API and the flags may still change.
 
@@ -95,19 +95,19 @@ an `install.yaml` rendered from it. The controller runs in
 
    ```sh
    helm install krust-gateway oci://ghcr.io/vanchonlee/charts/krust-gateway \
-     --version 0.3.0 --namespace krust-gateway-system --create-namespace
+     --version 0.4.0 --namespace krust-gateway-system --create-namespace
    ```
 
    or without Helm:
 
    ```sh
-   kubectl apply -f https://github.com/vanchonlee/krust-gateway/releases/download/v0.3.0/install.yaml
+   kubectl apply -f https://github.com/vanchonlee/krust-gateway/releases/download/v0.4.0/install.yaml
    ```
 
 3. A Gateway and a route:
 
    ```sh
-   kubectl apply -f https://raw.githubusercontent.com/vanchonlee/krust-gateway/v0.3.0/deploy/kind/smoke.yaml
+   kubectl apply -f https://raw.githubusercontent.com/vanchonlee/krust-gateway/v0.4.0/deploy/kind/smoke.yaml
    kubectl -n smoke wait gateway/edge --for=condition=Programmed
    kubectl -n smoke port-forward svc/krust-edge 8080:80 &
    curl -s localhost:8080/ | grep -i x-gateway
