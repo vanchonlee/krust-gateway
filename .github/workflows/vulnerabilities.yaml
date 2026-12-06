@@ -1,0 +1,56 @@
+# Looks for known vulnerabilities in what the project ships: the Go and Rust
+# dependencies of the branch, and the images of the latest release, whose
+# base images and toolchain age after they are published. Weekly, so a new
+# advisory shows up without a commit, and on changes to the dependencies.
+name: vulnerabilities
+
+on:
+  schedule:
+    - cron: '17 3 * * 1'
+  push:
+    branches: [main]
+    paths: ['**/go.mod', '**/go.sum', 'proxy/Cargo.lock', 'build/**', '.github/workflows/vulnerabilities.yaml']
+  pull_request:
+    paths: ['**/go.mod', '**/go.sum', 'proxy/Cargo.lock', 'build/**', '.github/workflows/vulnerabilities.yaml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  TRIVY: aquasec/trivy:0.77.0
+
+jobs:
+  dependencies:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: controller/go.mod
+          cache-dependency-path: '**/go.sum'
+      # Reports only what the controller's code can reach, with the Go
+      # version of go.mod: the one the release is built with.
+      - run: go install golang.org/x/vuln/cmd/govulncheck@latest
+      - run: govulncheck ./...
+        working-directory: controller
+      # Every advisory with a fix against the lockfiles, reachable or not.
+      - run: >
+          docker run --rm -v "$PWD:/src:ro" "$TRIVY" fs --scanners vuln
+          --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1
+          --skip-dirs proxy/vendor /src
+
+  # The images people run: the release the chart on this branch installs.
+  # Not on a push: the commit that prepares a release names images that do
+  # not exist yet.
+  images:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          version=$(sed -n 's/^appVersion: "\(.*\)"/\1/p' charts/krust-gateway/Chart.yaml)
+          for image in controller proxy; do
+            docker run --rm "$TRIVY" image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 \
+              "ghcr.io/vanchonlee/krust-gateway-$image:$version"
+          done

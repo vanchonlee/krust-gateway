@@ -152,6 +152,12 @@ func TestProvisionCopiesInfrastructureMetadataAndStaticAddresses(t *testing.T) {
 	if dep.Spec.Template.Annotations["prometheus.io/scrape"] != "true" {
 		t.Errorf("pod annotations %v lost the scrape annotations", dep.Spec.Template.Annotations)
 	}
+	// The proxy pod meets the "restricted" Pod Security Standard.
+	pod, proxy := dep.Spec.Template.Spec.SecurityContext, dep.Spec.Template.Spec.Containers[0].SecurityContext
+	if !*pod.RunAsNonRoot || pod.SeccompProfile.Type != corev1.SeccompProfileTypeRuntimeDefault ||
+		*proxy.AllowPrivilegeEscalation || !*proxy.ReadOnlyRootFilesystem || len(proxy.Capabilities.Drop) != 1 || proxy.Capabilities.Drop[0] != "ALL" {
+		t.Errorf("security context: pod %+v, proxy %+v", pod, proxy)
+	}
 	if len(dep.Spec.Selector.MatchLabels) != 2 || len(svc.Spec.Selector) != 2 {
 		t.Errorf("selectors %v %v must hold only the controller's labels", dep.Spec.Selector.MatchLabels, svc.Spec.Selector)
 	}

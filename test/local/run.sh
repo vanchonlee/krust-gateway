@@ -26,7 +26,7 @@ python3 test/local/echo.py 9001 & pids+=($!)
 openssl s_server -quiet -www -accept 9443 -cert "$tmp/cert.pem" -key "$tmp/key.pem" >/dev/null 2>&1 & pids+=($!)
 bin/gw-controller -xds-listen 127.0.0.1:18000 -static "test/local/edge.yaml,$tmp/secret.yaml" 2>/tmp/gw-controller.log & pids+=($!)
 GW_NODE_ID=web/edge GW_XDS_ADDRESS=http://127.0.0.1:18000 GW_LISTEN_PORTS=8080,8443/https,8444/tls,8445/https,8446/tcp,8447/udp RUST_LOG=info \
-  GW_DRAIN_SECONDS=2 GW_GRACE_SECONDS=1 proxy/target/debug/gw-proxy >"$tmp/access.log" 2>/tmp/gw-proxy.log & pids+=($!)
+  GW_DRAIN_SECONDS=2 GW_GRACE_SECONDS=1 GW_H2_IDLE_SECONDS=2 proxy/target/debug/gw-proxy >"$tmp/access.log" 2>/tmp/gw-proxy.log & pids+=($!)
 proxy_pid=$!
 
 # Ready once a request goes through to the echo backend.
@@ -56,6 +56,14 @@ check "exact host falls through to wildcard rules" "500" \
   "$(curl -s -o /dev/null -w '%{http_code}' -H 'host: api.example.com' localhost:8080/nothing-here)"
 check "unknown host: 404" "404" \
   "$(curl -s -o /dev/null -w '%{http_code}' -H 'host: example.net' localhost:8080/)"
+check "dot segments resolved before routing: /old/../v1 is /v1" "GET /internal/users?id=7" \
+  "$(curl -s --path-as-is -H 'host: api.example.com' 'localhost:8080/old/../v1/users?id=7')"
+check "encoded dot segments too" "GET /internal/users" \
+  "$(curl -s --path-as-is -H 'host: api.example.com' 'localhost:8080/old/%2e%2E/v1/users')"
+check "a header the route sets survives the client naming it in Connection" "x-gateway: krust" \
+  "$(curl -s -H 'host: api.example.com' -H 'connection: close, x-gateway' -H 'x-gateway: client' localhost:8080/v1)"
+check "a request shorter than the HTTP/2 preface is answered" "404" \
+  "$(exec 3<>/dev/tcp/127.0.0.1/8080; printf 'GET / HTTP/1.0\r\n\r\n' >&3; timeout 5 head -1 <&3)"
 code() { curl -s -o /dev/null -w '%{http_code}' -H 'host: api.example.com' "localhost:8080$1"; }
 check "request timeout not reached: 200" "200" "$(code '/slow?delay=0')"
 check "request timeout: 504" "504" "$(code '/slow?delay=1000')"
@@ -64,6 +72,21 @@ check "retry: attempts used up, backend 500 passed on" "500" "$(code "/flaky?fai
 check "retry: unlisted 503 not retried" "503" "$(code "/flaky?fail=1&status=503&key=c$RANDOM")"
 check "h2c (HTTP/2 prior knowledge) on the plain port" "2 200" \
   "$(curl -s -o /dev/null -w '%{http_version} %{http_code}' --http2-prior-knowledge -H 'host: api.example.com' localhost:8080/v1)"
+check "an HTTP/2 connection without a request is closed after GW_H2_IDLE_SECONDS" "closed after 2s" \
+  "$(python3 - <<'EOF'
+import socket, time
+s = socket.create_connection(("127.0.0.1", 8080))
+s.sendall(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n" + bytes([0, 0, 0, 4, 0, 0, 0, 0, 0]))  # preface, empty SETTINGS
+s.settimeout(8)
+start = time.time()
+try:
+    while s.recv(4096):
+        pass
+    print(f"closed after {time.time() - start:.0f}s")
+except OSError as e:
+    print(f"not closed: {e}")
+EOF
+)"
 check "websocket: upgraded, text and binary messages echoed" "echoed" \
   "$(python3 test/local/ws_check.py 127.0.0.1:8080 api.example.com /ws 2>&1)"
 hdr() { curl -s -D - -o /dev/null -H 'host: api.example.com' "$@" | tr -d '\r' | tr 'A-Z' 'a-z'; }
