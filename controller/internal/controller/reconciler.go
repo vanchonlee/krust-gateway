@@ -27,9 +27,9 @@ import (
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
 	gwv1beta1 "sigs.k8s.io/gateway-api/apis/v1beta1"
 
-	paramsv1 "github.com/vanchonlee/pingora-gateway/controller/api/v1alpha1"
-	"github.com/vanchonlee/pingora-gateway/controller/internal/compile"
-	"github.com/vanchonlee/pingora-gateway/controller/internal/xds"
+	paramsv1 "github.com/vanchonlee/krust-gateway/controller/api/v1alpha1"
+	"github.com/vanchonlee/krust-gateway/controller/internal/compile"
+	"github.com/vanchonlee/krust-gateway/controller/internal/xds"
 )
 
 // Reconciler recomputes everything on any change. Compiling is fast and
@@ -41,7 +41,7 @@ type Reconciler struct {
 	ControllerName gwv1.GatewayController
 	ProxyImage     string
 	// XDSAddress is how proxies reach this controller, e.g.
-	// "http://pingora-gateway-controller.pingora-gateway-system:18000".
+	// "http://krust-gateway-controller.krust-gateway-system:18000".
 	XDSAddress string
 	// Kinds are the Gateway API kinds the cluster serves (DetectKinds).
 	Kinds Kinds

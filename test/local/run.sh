@@ -42,7 +42,7 @@ check() { # description, expected, actual
 }
 check "rewrite prefix /v1 -> /internal" "GET /internal/users?id=7" \
   "$(curl -s -H 'host: api.example.com' 'localhost:8080/v1/users?id=7')"
-check "request header set" "x-gateway: pingora" \
+check "request header set" "x-gateway: krust" \
   "$(curl -s -H 'host: api.example.com' localhost:8080/v1)"
 check "request header removed" "absent" \
   "$(curl -s -H 'host: api.example.com' -H 'x-secret: 1' localhost:8080/v1 | grep -qi x-secret && echo present || echo absent)"

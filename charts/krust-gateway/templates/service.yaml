@@ -3,13 +3,13 @@
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ include "pingora-gateway.name" . }}
+  name: {{ include "krust-gateway.name" . }}
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "pingora-gateway.labels" . | nindent 4 }}
+    {{- include "krust-gateway.labels" . | nindent 4 }}
 spec:
   selector:
-    {{- include "pingora-gateway.selectorLabels" . | nindent 4 }}
+    {{- include "krust-gateway.selectorLabels" . | nindent 4 }}
   ports:
   - name: xds
     port: 18000

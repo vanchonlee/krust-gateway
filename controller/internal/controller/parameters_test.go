@@ -16,9 +16,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
 
-	paramsv1 "github.com/vanchonlee/pingora-gateway/controller/api/v1alpha1"
-	gwv1alpha1 "github.com/vanchonlee/pingora-gateway/controller/gen/gw/v1alpha1"
-	"github.com/vanchonlee/pingora-gateway/controller/internal/xds"
+	paramsv1 "github.com/vanchonlee/krust-gateway/controller/api/v1alpha1"
+	gwv1alpha1 "github.com/vanchonlee/krust-gateway/controller/gen/gw/v1alpha1"
+	"github.com/vanchonlee/krust-gateway/controller/internal/xds"
 )
 
 func paramsRef(name string) *gwv1.LocalParametersReference {
@@ -149,11 +149,11 @@ func TestInvalidParametersKeepServing(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	class := &gwv1.GatewayClass{ObjectMeta: metav1.ObjectMeta{Name: "pingora"}, Spec: gwv1.GatewayClassSpec{ControllerName: "example.com/gw"}}
+	class := &gwv1.GatewayClass{ObjectMeta: metav1.ObjectMeta{Name: "krust"}, Spec: gwv1.GatewayClassSpec{ControllerName: "example.com/gw"}}
 	gw := &gwv1.Gateway{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "web", Name: "edge", Generation: 1},
 		Spec: gwv1.GatewaySpec{
-			GatewayClassName: "pingora",
+			GatewayClassName: "krust",
 			Listeners:        []gwv1.Listener{{Name: "http", Port: 80, Protocol: gwv1.HTTPProtocolType}},
 			Infrastructure:   &gwv1.GatewayInfrastructure{ParametersRef: paramsRef("typo")},
 		},
@@ -178,7 +178,7 @@ func TestInvalidParametersKeepServing(t *testing.T) {
 		t.Errorf("accepted %+v", a)
 	}
 	var dep appsv1.Deployment
-	if err := c.Get(ctx, client.ObjectKey{Namespace: "web", Name: "pingora-edge"}, &dep); err == nil {
+	if err := c.Get(ctx, client.ObjectKey{Namespace: "web", Name: "krust-edge"}, &dep); err == nil {
 		t.Error("proxy Deployment created from invalid parameters")
 	}
 }

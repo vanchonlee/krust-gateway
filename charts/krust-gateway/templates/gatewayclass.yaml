@@ -4,7 +4,7 @@ kind: GatewayClass
 metadata:
   name: {{ .Values.gatewayClass.name }}
   labels:
-    {{- include "pingora-gateway.labels" . | nindent 4 }}
+    {{- include "krust-gateway.labels" . | nindent 4 }}
 spec:
   controllerName: {{ .Values.controllerName }}
 {{- end }}

@@ -2,7 +2,7 @@
 # Measures one Gateway API implementation's data plane on a fresh kind
 # cluster, and how fast route changes reach it:
 #
-#   test/bench/run.sh pingora          # pingora-gateway, from its release
+#   test/bench/run.sh krust-gateway          # krust-gateway, from its release
 #   test/bench/run.sh envoy-gateway    # Envoy Gateway, for comparison
 #
 # Each run creates the kind cluster gw-bench, installs the implementation
@@ -14,8 +14,8 @@
 # test/bench/report.py turns them into a table. docs/benchmark.md says what
 # is measured and what to make of it.
 #
-# PINGORA_VERSION, EG_VERSION: versions installed (default below).
-# PROXY_IMAGE: a local pingora-gateway proxy image to measure instead of
+# KRUST_VERSION, EG_VERSION: versions installed (default below).
+# PROXY_IMAGE: a local krust-gateway proxy image to measure instead of
 #   the release's, e.g. one built from this checkout; LABEL names the
 #   results file then (default: the image tag).
 # DURATION, RUNS, CONNS, RATE: length of each load run, how many times each
@@ -28,8 +28,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
-IMPL=${1:?usage: test/bench/run.sh pingora|envoy-gateway}
-PINGORA_VERSION=${PINGORA_VERSION:-0.2.3}
+IMPL=${1:?usage: test/bench/run.sh krust-gateway|envoy-gateway}
+KRUST_VERSION=${KRUST_VERSION:-0.3.0}
 EG_VERSION=${EG_VERSION:-v1.10.0}
 GWAPI_VERSION=${GWAPI_VERSION:-v1.7.0}
 DURATION=${DURATION:-15s}
@@ -90,16 +90,16 @@ EOF
 
 log "installing $IMPL"
 case $IMPL in
-pingora)
+krust-gateway)
   retry kubectl apply --server-side -f "https://github.com/kubernetes-sigs/gateway-api/releases/download/$GWAPI_VERSION/standard-install.yaml" >/dev/null
   images=()
   if [[ -n ${PROXY_IMAGE:-} ]]; then
     kind load docker-image --name "$CLUSTER" "$PROXY_IMAGE" >/dev/null
     images=(--set "proxy.image.repository=${PROXY_IMAGE%:*}" --set "proxy.image.tag=${PROXY_IMAGE##*:}")
   fi
-  helm install pingora-gateway "$(chart oci://ghcr.io/vanchonlee/charts/pingora-gateway "$PINGORA_VERSION")" \
-    --namespace pingora-gateway-system --create-namespace --wait --timeout 5m "${images[@]}" >/dev/null
-  CLASS=pingora
+  helm install krust-gateway "$(chart oci://ghcr.io/vanchonlee/charts/krust-gateway "$KRUST_VERSION")" \
+    --namespace krust-gateway-system --create-namespace --wait --timeout 5m "${images[@]}" >/dev/null
+  CLASS=krust
   INFRA='{parametersRef: {group: gateway.krust.io, kind: GatewayParameters, name: bench}}'
   PARAMS='apiVersion: gateway.krust.io/v1alpha1
 kind: GatewayParameters
@@ -421,7 +421,7 @@ EOF
   )
 fi
 
-version=$PINGORA_VERSION${LABEL:+ ($LABEL)}
+version=$KRUST_VERSION${LABEL:+ ($LABEL)}
 [[ $IMPL == envoy-gateway ]] && version=$EG_VERSION
 python3 - "$IMPL" "$version" "$mem" "$props" "proxy $PROXY_CPUS, backend $BACKEND_CPUS, client $CLIENT_CPUS" "$soak" "$many" "${results[@]}" >"$RESULT" <<'EOF'
 import json, sys

@@ -1,7 +1,7 @@
 # Publishes a release for a tag vX.Y.Z (or vX.Y.Z-rc.N, as a prerelease):
-#   ghcr.io/<owner>/pingora-gateway-controller:X.Y.Z   linux/amd64 + linux/arm64
-#   ghcr.io/<owner>/pingora-gateway-proxy:X.Y.Z        linux/amd64 + linux/arm64
-#   oci://ghcr.io/<owner>/charts/pingora-gateway       chart version X.Y.Z
+#   ghcr.io/<owner>/krust-gateway-controller:X.Y.Z   linux/amd64 + linux/arm64
+#   ghcr.io/<owner>/krust-gateway-proxy:X.Y.Z        linux/amd64 + linux/arm64
+#   oci://ghcr.io/<owner>/charts/krust-gateway       chart version X.Y.Z
 #   GitHub Release with install.yaml and the chart archive, and the
 #   conformance report of the published images
 # then installs the published chart on kind and sends a request through it.
@@ -67,8 +67,8 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           tags: |
-            ${{ env.REGISTRY }}/pingora-gateway-controller:${{ needs.version.outputs.version }}
-            ${{ needs.version.outputs.prerelease == 'false' && format('{0}/pingora-gateway-controller:latest', env.REGISTRY) || '' }}
+            ${{ env.REGISTRY }}/krust-gateway-controller:${{ needs.version.outputs.version }}
+            ${{ needs.version.outputs.prerelease == 'false' && format('{0}/krust-gateway-controller:latest', env.REGISTRY) || '' }}
           labels: |
             org.opencontainers.image.source=${{ env.SOURCE }}
             org.opencontainers.image.version=${{ needs.version.outputs.version }}
@@ -105,7 +105,7 @@ jobs:
           context: .
           file: build/proxy.Dockerfile
           platforms: linux/${{ matrix.arch }}
-          outputs: type=image,name=${{ env.REGISTRY }}/pingora-gateway-proxy,push-by-digest=true,name-canonical=true,push=true
+          outputs: type=image,name=${{ env.REGISTRY }}/krust-gateway-proxy,push-by-digest=true,name-canonical=true,push=true
           labels: |
             org.opencontainers.image.source=${{ env.SOURCE }}
             org.opencontainers.image.version=${{ needs.version.outputs.version }}
@@ -138,7 +138,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - run: |
-          image=$REGISTRY/pingora-gateway-proxy
+          image=$REGISTRY/krust-gateway-proxy
           tags=(-t "$image:${{ needs.version.outputs.version }}")
           if [[ ${{ needs.version.outputs.prerelease }} == false ]]; then tags+=(-t "$image:latest"); fi
           docker buildx imagetools create "${tags[@]}" $(for f in digests/*; do echo "$image@$(cat "$f")"; done)
@@ -158,16 +158,16 @@ jobs:
       - uses: azure/setup-helm@v4
       - name: Chart
         run: |
-          helm package charts/pingora-gateway --version "$VERSION" --app-version "$VERSION" -d dist
+          helm package charts/krust-gateway --version "$VERSION" --app-version "$VERSION" -d dist
           echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
-          helm push "dist/pingora-gateway-$VERSION.tgz" "oci://$REGISTRY/charts"
+          helm push "dist/krust-gateway-$VERSION.tgz" "oci://$REGISTRY/charts"
       - name: install.yaml
         run: |
           {
-            echo "# pingora-gateway $VERSION: controller in pingora-gateway-system and the GatewayClass \"pingora\"."
+            echo "# krust-gateway $VERSION: controller in krust-gateway-system and the GatewayClass \"krust\"."
             echo "# Install the Gateway API CRDs first; see the README."
-            helm template pingora-gateway "dist/pingora-gateway-$VERSION.tgz" \
-              --namespace pingora-gateway-system --set createNamespace=true --include-crds
+            helm template krust-gateway "dist/krust-gateway-$VERSION.tgz" \
+              --namespace krust-gateway-system --set createNamespace=true --include-crds
           } > dist/install.yaml
       - name: Release
         run: |
@@ -179,7 +179,7 @@ jobs:
           flags=()
           if [[ ${{ needs.version.outputs.prerelease }} == true ]]; then flags+=(--prerelease); fi
           gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md "${flags[@]}" \
-            dist/install.yaml "dist/pingora-gateway-$VERSION.tgz"
+            dist/install.yaml "dist/krust-gateway-$VERSION.tgz"
 
   # The conformance suite against the published images; its report goes on
   # the GitHub Release.
@@ -215,7 +215,7 @@ jobs:
       # Pull secrets are needed only while the packages are private.
       - name: Namespaces and pull secrets
         run: |
-          for ns in pingora-gateway-system smoke; do
+          for ns in krust-gateway-system smoke; do
             kubectl create namespace "$ns"
             kubectl -n "$ns" create secret docker-registry ghcr --docker-server=ghcr.io \
               --docker-username="${{ github.actor }}" --docker-password="${{ secrets.GITHUB_TOKEN }}"
@@ -229,19 +229,19 @@ jobs:
       - name: Install the chart from GHCR
         run: |
           echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
-          helm install pingora-gateway "oci://$REGISTRY/charts/pingora-gateway" --version "$VERSION" \
-            --namespace pingora-gateway-system \
+          helm install krust-gateway "oci://$REGISTRY/charts/krust-gateway" --version "$VERSION" \
+            --namespace krust-gateway-system \
             --set 'imagePullSecrets[0].name=ghcr' --set 'proxy.imagePullSecrets[0]=ghcr' --wait --timeout 3m
       - name: A request through a Gateway
         run: |
           kubectl apply -f deploy/kind/smoke.yaml
           kubectl -n smoke wait gateway/edge --for=condition=Programmed --timeout=3m
-          kubectl -n smoke rollout status deploy/pingora-edge --timeout=3m
-          kubectl -n smoke port-forward svc/pingora-edge 8080:80 &
+          kubectl -n smoke rollout status deploy/krust-edge --timeout=3m
+          kubectl -n smoke port-forward svc/krust-edge 8080:80 &
           for _ in $(seq 30); do curl -sf localhost:8080/ -o out.txt && break; sleep 2; done
           grep -i 'x-gateway' out.txt
       - if: failure()
         run: |
           kubectl get pods -A
-          kubectl -n pingora-gateway-system logs deploy/pingora-gateway-controller --tail=100 || true
+          kubectl -n krust-gateway-system logs deploy/krust-gateway-controller --tail=100 || true
           kubectl -n smoke describe pods || true

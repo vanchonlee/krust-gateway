@@ -3,7 +3,7 @@
 `test/bench/run.sh` measures the data plane of one Gateway API
 implementation on a kind cluster: how many requests a proxy with 2 CPUs
 forwards, how long they take, how much CPU each costs, and how fast a new
-HTTPRoute starts serving. It runs the same workload against pingora-gateway
+HTTPRoute starts serving. It runs the same workload against krust-gateway
 and, for comparison, Envoy Gateway.
 
 Read the numbers as "this proxy, on this machine, with this workload". They
@@ -23,7 +23,7 @@ script is there so anyone can measure their own.
   through its ClusterIP Service, as a client in the cluster would.
 - Both implementations run as their charts install them, with one proxy
   replica and 2 CPUs / 1Gi. Envoy's worker threads are set to 2 to match
-  the limit (it defaults to the node's CPUs); pingora-gateway sizes its
+  the limit (it defaults to the node's CPUs); krust-gateway sizes its
   threads from the limit itself. Both write an access log line per request.
 - 64 connections (16 for the 1 MiB bodies). Every load runs 5 times for
   15 s; the table has the median of each number.
@@ -49,12 +49,13 @@ script is there so anyone can measure their own.
 ## Results
 
 2026-12-05, AMD Ryzen 5 PRO 2400GE (4 cores, 8 threads), 14 GB, Linux 6.5,
-kind v0.33.0 (Kubernetes v1.37.0), Gateway API v1.7.0. 0.2.3 is 0.2.2
-with the [buffered access log](#what-was-tuned); it was measured as a local
-build of its source, just before the release. 0.2.2 is the published
-images.
+kind v0.33.0 (Kubernetes v1.37.0), Gateway API v1.7.0. The project was
+called pingora-gateway up to 0.2.3, and those are the versions measured
+here. 0.2.3 is 0.2.2 with the [buffered access log](#what-was-tuned); it
+was measured as a local build of its source, just before the release.
+0.2.2 is the published images.
 
-| | pingora-gateway 0.2.3 | pingora-gateway 0.2.2 | Envoy Gateway v1.10.0 |
+| | krust-gateway 0.2.3 | krust-gateway 0.2.2 | Envoy Gateway v1.10.0 |
 |---|---|---|---|
 | **HTTP, keep-alive, max rate** | | | |
 | requests/s | 18,979 | 16,957 | 10,483 |
@@ -137,7 +138,7 @@ requests and 25,000 with gRPC, in all three measurements.
   proxy's own doing is 0.2.2's 142 ms with gRPC; see
   [the access log](#what-was-tuned) below.
 - **Most of a request's CPU is not the proxy's code.** A profile of
-  pingora-gateway at the maximum rate has 46% of the proxy's CPU time in
+  krust-gateway at the maximum rate has 46% of the proxy's CPU time in
   the kernel (the pod network: veth, conntrack, packet filtering), about
   40% in Pingora, tokio, the allocator and the HTTP parser, and about 5%
   in this project's routing and filters. A different CNI or node moves
@@ -148,15 +149,15 @@ requests and 25,000 with gRPC, in all three measurements.
   proxy does per request matters less the bigger the request.
 - **The number of routes does not slow requests down.** With 1,000 more
   HTTPRoutes, a request to one of them costs 3% more CPU than with a single
-  route. Each 1,000 routes cost the pingora-gateway proxy about 35 to
+  route. Each 1,000 routes cost the krust-gateway proxy about 35 to
   45 MiB, and a new route takes about 0.1 s longer to serve.
 - **Memory stays flat under steady load.** Over 10 minutes and 3 million
   requests the proxy's memory moved by a few MiB up or down and did not
-  keep growing. With one route pingora-gateway uses about twice Envoy's
+  keep growing. With one route krust-gateway uses about twice Envoy's
   memory, which is mimalloc's per-thread caches (see below); with 1,000
   routes the two are level. Its memory also differs by about 10 MiB
   between measurements of one build (0.2.2 had 41 to 53 MiB after the
-  first six runs), so the two pingora-gateway columns do not differ in
+  first six runs), so the two krust-gateway columns do not differ in
   memory: a second, shorter measurement of both had them the other way
   round.
 - **Some ceilings are close.** The backend and load generator do five
@@ -219,17 +220,17 @@ what makes it cheaper.
 Needs docker, kind, kubectl, helm, python3, and a machine with 8 CPUs.
 
 ```sh
-test/bench/run.sh pingora          # the pingora-gateway release in PINGORA_VERSION
+test/bench/run.sh krust-gateway   # the release in KRUST_VERSION (0.3.0 or later)
 test/bench/run.sh envoy-gateway    # Envoy Gateway in EG_VERSION
-test/bench/report.py .bench/pingora.json .bench/envoy-gateway.json
+test/bench/report.py .bench/krust-gateway.json .bench/envoy-gateway.json
 ```
 
 To measure a checkout instead of a release, build its proxy image and pass
 it:
 
 ```sh
-docker build -f build/proxy.Dockerfile -t pingora-gateway-proxy:next .
-PROXY_IMAGE=pingora-gateway-proxy:next test/bench/run.sh pingora
+docker build -f build/proxy.Dockerfile -t krust-gateway-proxy:next .
+PROXY_IMAGE=krust-gateway-proxy:next test/bench/run.sh krust-gateway
 ```
 
 Each run takes about 35 minutes and deletes its cluster afterwards (`SOAK=0

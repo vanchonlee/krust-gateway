@@ -13,7 +13,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
 
-	gwv1alpha1 "github.com/vanchonlee/pingora-gateway/controller/gen/gw/v1alpha1"
+	gwv1alpha1 "github.com/vanchonlee/krust-gateway/controller/gen/gw/v1alpha1"
 )
 
 func addr(typ gwv1.AddressType, value string) gwv1.GatewaySpecAddress {
@@ -37,7 +37,7 @@ var clusterServices = []corev1.Service{
 		Ingress: []corev1.LoadBalancerIngress{{IP: "172.18.0.50"}},
 	}}},
 	// The Gateway's own proxy Service never conflicts with it.
-	{ObjectMeta: metav1.ObjectMeta{Namespace: "web", Name: "pingora-edge"}, Spec: corev1.ServiceSpec{ExternalIPs: []string{"172.18.0.200"}}},
+	{ObjectMeta: metav1.ObjectMeta{Namespace: "web", Name: "krust-edge"}, Spec: corev1.ServiceSpec{ExternalIPs: []string{"172.18.0.200"}}},
 }
 
 func TestPlanAddresses(t *testing.T) {
@@ -136,7 +136,7 @@ func TestProvisionCopiesInfrastructureMetadataAndStaticAddresses(t *testing.T) {
 		t.Fatal(err)
 	}
 	var sa corev1.ServiceAccount
-	if err := r.Get(context.Background(), types.NamespacedName{Namespace: "web", Name: "pingora-edge"}, &sa); err != nil {
+	if err := r.Get(context.Background(), types.NamespacedName{Namespace: "web", Name: "krust-edge"}, &sa); err != nil {
 		t.Fatal(err)
 	}
 	for what, m := range map[string][2]map[string]string{

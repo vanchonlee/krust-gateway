@@ -1,4 +1,4 @@
-module github.com/vanchonlee/pingora-gateway/controller
+module github.com/vanchonlee/krust-gateway/controller
 
 go 1.27.0
 

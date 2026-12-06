@@ -18,9 +18,9 @@ import (
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
 	gwv1beta1 "sigs.k8s.io/gateway-api/apis/v1beta1"
 
-	"github.com/vanchonlee/pingora-gateway/controller/internal/compile"
-	"github.com/vanchonlee/pingora-gateway/controller/internal/controller"
-	"github.com/vanchonlee/pingora-gateway/controller/internal/xds"
+	"github.com/vanchonlee/krust-gateway/controller/internal/compile"
+	"github.com/vanchonlee/krust-gateway/controller/internal/controller"
+	"github.com/vanchonlee/krust-gateway/controller/internal/xds"
 )
 
 // world is every object read from static files.

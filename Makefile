@@ -17,11 +17,11 @@ tools:
 # The gateway.krust.io CRDs ship in the chart's crds directory.
 gen: tools
 	$(BIN)/buf generate
-	cd controller && $(BIN)/controller-gen object paths=./api/... crd paths=./api/... output:crd:dir=../charts/pingora-gateway/crds
+	cd controller && $(BIN)/controller-gen object paths=./api/... crd paths=./api/... output:crd:dir=../charts/krust-gateway/crds
 
 check-gen: gen
-	git diff --exit-code -- controller/gen controller/api charts/pingora-gateway/crds
-	test -z "$$(git status --porcelain -- controller/gen controller/api charts/pingora-gateway/crds)"
+	git diff --exit-code -- controller/gen controller/api charts/krust-gateway/crds
+	test -z "$$(git status --porcelain -- controller/gen controller/api charts/krust-gateway/crds)"
 
 lint: tools
 	$(BIN)/buf lint
@@ -40,8 +40,8 @@ build:
 e2e-local: build
 	test/local/run.sh
 
-# Container images for one platform, tagged $(IMAGE_PREFIX)pingora-gateway-controller:$(TAG)
-# and $(IMAGE_PREFIX)pingora-gateway-proxy:$(TAG). Nothing is pushed; releases
+# Container images for one platform, tagged $(IMAGE_PREFIX)krust-gateway-controller:$(TAG)
+# and $(IMAGE_PREFIX)krust-gateway-proxy:$(TAG). Nothing is pushed; releases
 # are built by .github/workflows/release.yaml. For amd64 nodes:
 #   make images PLATFORM=linux/amd64
 PLATFORM ?= linux/$(shell go env GOARCH)
@@ -53,5 +53,5 @@ images:
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(ARCH) go -C controller build -trimpath \
 	  -ldflags "-s -w -X main.version=$(VERSION)" -o $(BIN)/linux/$(ARCH)/gw-controller ./cmd/gw-controller
 	cd proxy && cargo vendor --locked --versioned-dirs vendor >/dev/null
-	docker build --platform $(PLATFORM) -f build/controller.Dockerfile -t $(IMAGE_PREFIX)pingora-gateway-controller:$(TAG) .
-	docker build --platform $(PLATFORM) -f build/proxy.Dockerfile -t $(IMAGE_PREFIX)pingora-gateway-proxy:$(TAG) .
+	docker build --platform $(PLATFORM) -f build/controller.Dockerfile -t $(IMAGE_PREFIX)krust-gateway-controller:$(TAG) .
+	docker build --platform $(PLATFORM) -f build/proxy.Dockerfile -t $(IMAGE_PREFIX)krust-gateway-proxy:$(TAG) .

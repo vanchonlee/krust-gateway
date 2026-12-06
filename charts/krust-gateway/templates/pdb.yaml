@@ -2,13 +2,13 @@
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
-  name: {{ include "pingora-gateway.name" . }}
+  name: {{ include "krust-gateway.name" . }}
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "pingora-gateway.labels" . | nindent 4 }}
+    {{- include "krust-gateway.labels" . | nindent 4 }}
 spec:
   maxUnavailable: 1
   selector:
     matchLabels:
-      {{- include "pingora-gateway.selectorLabels" . | nindent 6 }}
+      {{- include "krust-gateway.selectorLabels" . | nindent 6 }}
 {{- end }}

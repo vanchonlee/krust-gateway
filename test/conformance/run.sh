@@ -18,7 +18,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
-CLUSTER=pingora-gw
+CLUSTER=krust-gw
 mkdir -p .kind
 export KUBECONFIG="$PWD/.kind/kubeconfig"
 
@@ -87,13 +87,13 @@ ARCH=$(go env GOARCH)
 docker build -q -f build/conformance.Dockerfile -t gw-conformance:dev . >/dev/null
 if [[ -z "${CONTROLLER_IMAGE:-}" ]]; then
   CGO_ENABLED=0 GOOS=linux GOARCH=$ARCH go -C controller build -o "$PWD/bin/linux/$ARCH/gw-controller" ./cmd/gw-controller
-  docker build -q -f build/controller.Dockerfile -t pingora-gateway-controller:dev . >/dev/null
-  CONTROLLER_IMAGE=pingora-gateway-controller:dev
+  docker build -q -f build/controller.Dockerfile -t krust-gateway-controller:dev . >/dev/null
+  CONTROLLER_IMAGE=krust-gateway-controller:dev
 fi
 if [[ -z "${PROXY_IMAGE:-}" ]]; then
   (cd proxy && cargo vendor --locked --versioned-dirs vendor >/dev/null 2>&1)
-  docker build -q ${CARGO_BUILD_JOBS:+--build-arg CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS} -f build/proxy.Dockerfile -t pingora-gateway-proxy:dev . >/dev/null
-  PROXY_IMAGE=pingora-gateway-proxy:dev
+  docker build -q ${CARGO_BUILD_JOBS:+--build-arg CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS} -f build/proxy.Dockerfile -t krust-gateway-proxy:dev . >/dev/null
+  PROXY_IMAGE=krust-gateway-proxy:dev
 fi
 # A pulled image is a multi-platform index of which Docker has only this
 # platform, and kind imports all platforms of what it is given, so it would
@@ -108,20 +108,20 @@ local_copy() {
   echo "FROM $image" | docker build -q --platform "linux/$ARCH" -t "$name:local" - >/dev/null
   echo "$name:local"
 }
-CONTROLLER_IMAGE=$(local_copy "$CONTROLLER_IMAGE" pingora-gateway-controller)
-PROXY_IMAGE=$(local_copy "$PROXY_IMAGE" pingora-gateway-proxy)
+CONTROLLER_IMAGE=$(local_copy "$CONTROLLER_IMAGE" krust-gateway-controller)
+PROXY_IMAGE=$(local_copy "$PROXY_IMAGE" krust-gateway-proxy)
 kind load docker-image --name "$CLUSTER" "$CONTROLLER_IMAGE" "$PROXY_IMAGE" gw-conformance:dev >/dev/null
 
 # The chart of this checkout, with the images loaded above. Helm installs
 # its CRDs only on first install, so apply them for a reused cluster.
-kubectl apply --server-side -f charts/pingora-gateway/crds >/dev/null
-helm upgrade --install pingora-gateway charts/pingora-gateway --kube-context "kind-$CLUSTER" \
-  --namespace pingora-gateway-system --create-namespace \
+kubectl apply --server-side -f charts/krust-gateway/crds >/dev/null
+helm upgrade --install krust-gateway charts/krust-gateway --kube-context "kind-$CLUSTER" \
+  --namespace krust-gateway-system --create-namespace \
   --set image.repository="${CONTROLLER_IMAGE%:*}",image.tag="${CONTROLLER_IMAGE##*:}",image.pullPolicy=Never \
   --set proxy.image.repository="${PROXY_IMAGE%:*}",proxy.image.tag="${PROXY_IMAGE##*:}" >/dev/null
 # Same tag, new image: restart to pick it up.
-kubectl -n pingora-gateway-system rollout restart deploy/pingora-gateway-controller >/dev/null
-kubectl -n pingora-gateway-system rollout status deploy/pingora-gateway-controller --timeout=120s
+kubectl -n krust-gateway-system rollout restart deploy/krust-gateway-controller >/dev/null
+kubectl -n krust-gateway-system rollout status deploy/krust-gateway-controller --timeout=120s
 # Proxies kept from an earlier run (base Gateways) still run the old image.
 for d in $(kubectl get deploy -A -l app.kubernetes.io/name=gw-proxy -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}{" "}{end}'); do
   kubectl -n "${d%%/*}" rollout restart "deploy/${d#*/}" >/dev/null

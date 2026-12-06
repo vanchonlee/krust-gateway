@@ -11,7 +11,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
 
-	"github.com/vanchonlee/pingora-gateway/controller/internal/compile"
+	"github.com/vanchonlee/krust-gateway/controller/internal/compile"
 )
 
 // setCondition sets a condition, keeping its transition time when the status

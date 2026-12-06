@@ -36,22 +36,22 @@ import (
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
 	gwv1beta1 "sigs.k8s.io/gateway-api/apis/v1beta1"
 
-	paramsv1 "github.com/vanchonlee/pingora-gateway/controller/api/v1alpha1"
-	"github.com/vanchonlee/pingora-gateway/controller/internal/controller"
-	"github.com/vanchonlee/pingora-gateway/controller/internal/xds"
-	"github.com/vanchonlee/pingora-gateway/controller/internal/xdsauth"
+	paramsv1 "github.com/vanchonlee/krust-gateway/controller/api/v1alpha1"
+	"github.com/vanchonlee/krust-gateway/controller/internal/controller"
+	"github.com/vanchonlee/krust-gateway/controller/internal/xds"
+	"github.com/vanchonlee/krust-gateway/controller/internal/xdsauth"
 )
 
-// version is set at build time (-ldflags "-X main.version=0.2.3"); "dev"
+// version is set at build time (-ldflags "-X main.version=0.3.0"); "dev"
 // for local builds.
 var version = "dev"
 
 // defaultProxyImage is the proxy image released with this controller.
 func defaultProxyImage() string {
 	if version == "dev" {
-		return "pingora-gateway-proxy:dev"
+		return "krust-gateway-proxy:dev"
 	}
-	return "ghcr.io/vanchonlee/pingora-gateway-proxy:" + version
+	return "ghcr.io/vanchonlee/krust-gateway-proxy:" + version
 }
 
 type options struct {
@@ -82,11 +82,11 @@ func main() {
 	flag.StringVar(&o.xdsListen, "xds-listen", ":18000", "address the delta xDS server listens on")
 	flag.StringVar(&o.metricsListen, "metrics-listen", ":8080", "address serving Prometheus /metrics (reconciles, errors, work queue); 0 turns it off")
 	flag.StringVar(&o.static, "static", "", "comma-separated YAML files to serve instead of watching a cluster")
-	flag.StringVar(&o.controllerName, "controller-name", "github.com/vanchonlee/pingora-gateway", "spec.controllerName of the GatewayClasses this controller owns")
+	flag.StringVar(&o.controllerName, "controller-name", "gateway.krust.io/gateway-controller", "spec.controllerName of the GatewayClasses this controller owns")
 	flag.StringVar(&o.proxyImage, "proxy-image", defaultProxyImage(), "image of the proxy Deployments")
 	flag.StringVar(&o.proxyPullSecrets, "proxy-image-pull-secrets", "", "comma-separated imagePullSecrets of proxy pods; each Secret must exist in every Gateway namespace")
 	showVersion := flag.Bool("version", false, "print the version and exit")
-	flag.StringVar(&o.xdsAddress, "xds-address", "https://pingora-gateway-controller.pingora-gateway-system:18000", "address proxies use to reach this controller; https unless -xds-insecure")
+	flag.StringVar(&o.xdsAddress, "xds-address", "https://krust-gateway-controller.krust-gateway-system:18000", "address proxies use to reach this controller; https unless -xds-insecure")
 	flag.BoolVar(&o.xdsInsecure, "xds-insecure", false, "serve xDS in plaintext without checking proxy tokens; anyone who reaches the xDS port can read every Gateway's configuration, private keys included")
 	flag.StringVar(&o.xdsCASecret, "xds-ca-secret", "gw-xds-ca", "Secret in -namespace holding the CA of the xDS server certificate; created when missing")
 	flag.StringVar(&o.xdsAudience, "xds-audience", "gw-xds", "audience of the ServiceAccount tokens proxies present to the xDS server")
@@ -96,7 +96,7 @@ func main() {
 	flag.StringVar(&o.proxyCPU, "proxy-cpu", "", "CPU request and limit of proxy pods, e.g. 2; empty sets none")
 	flag.StringVar(&o.proxyMemory, "proxy-memory", "", "memory request and limit of proxy pods, e.g. 512Mi; empty sets none")
 	flag.BoolVar(&o.leaderElect, "leader-elect", true, "with several replicas, only the one holding a Lease in -namespace writes proxies and status; all serve xDS")
-	flag.StringVar(&o.leaderElectionID, "leader-election-id", "pingora-gateway-controller", "name of that Lease; differs between controllers with different -controller-name in one namespace")
+	flag.StringVar(&o.leaderElectionID, "leader-election-id", "krust-gateway-controller", "name of that Lease; differs between controllers with different -controller-name in one namespace")
 	flag.IntVar(&o.proxyReplicas, "proxy-replicas", 2, "proxy pods per Gateway")
 	flag.BoolVar(&o.checkReachable, "check-reachable", true, "report a new Gateway Programmed only once the controller can connect to its proxy Service's cluster IP (for at most 30s after the proxy is available)")
 	flag.StringVar(&o.proxyNodes, "proxy-node-selector", "", "node selector of proxy pods, as comma-separated key=value pairs")

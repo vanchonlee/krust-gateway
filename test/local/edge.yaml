@@ -6,7 +6,7 @@ apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway
 metadata: {namespace: web, name: edge}
 spec:
-  gatewayClassName: pingora
+  gatewayClassName: krust
   tls:
     frontend:
       default: {}
@@ -63,7 +63,7 @@ spec:
   - matches: [{path: {type: PathPrefix, value: /v1}}]
     filters:
     - type: RequestHeaderModifier
-      requestHeaderModifier: {set: [{name: x-gateway, value: pingora}], remove: [x-secret]}
+      requestHeaderModifier: {set: [{name: x-gateway, value: krust}], remove: [x-secret]}
     - type: URLRewrite
       urlRewrite: {path: {type: ReplacePrefixMatch, replacePrefixMatch: /internal}}
     - type: ResponseHeaderModifier

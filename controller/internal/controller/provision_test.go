@@ -14,7 +14,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
 
-	gwv1alpha1 "github.com/vanchonlee/pingora-gateway/controller/gen/gw/v1alpha1"
+	gwv1alpha1 "github.com/vanchonlee/krust-gateway/controller/gen/gw/v1alpha1"
 )
 
 func provisioned(t *testing.T, ca []byte) (*corev1.ServiceAccount, *appsv1.Deployment) {
@@ -30,7 +30,7 @@ func provisioned(t *testing.T, ca []byte) (*corev1.ServiceAccount, *appsv1.Deplo
 	r := &Reconciler{
 		Client:      fake.NewClientBuilder().WithScheme(scheme).WithObjects(gw).Build(),
 		ProxyImage:  "proxy:test",
-		XDSAddress:  "https://pingora-gateway-controller.pingora-gateway-system:18000",
+		XDSAddress:  "https://krust-gateway-controller.krust-gateway-system:18000",
 		XDSCA:       ca,
 		XDSAudience: "gw-xds",
 
@@ -43,7 +43,7 @@ func provisioned(t *testing.T, ca []byte) (*corev1.ServiceAccount, *appsv1.Deplo
 		t.Fatal(err)
 	}
 	var sa corev1.ServiceAccount
-	if err := r.Get(context.Background(), types.NamespacedName{Namespace: "web", Name: "pingora-edge"}, &sa); err != nil {
+	if err := r.Get(context.Background(), types.NamespacedName{Namespace: "web", Name: "krust-edge"}, &sa); err != nil {
 		t.Fatalf("proxy ServiceAccount: %v", err)
 	}
 	return &sa, dep
@@ -93,7 +93,7 @@ func TestProxyRunsAsItsGatewayServiceAccountWithAnXDSToken(t *testing.T) {
 	if v, _ := env(c, "GW_XDS_CA"); v != "CA PEM" {
 		t.Errorf("GW_XDS_CA %q", v)
 	}
-	if v, _ := env(c, "GW_XDS_ADDRESS"); v != "https://pingora-gateway-controller.pingora-gateway-system:18000" {
+	if v, _ := env(c, "GW_XDS_ADDRESS"); v != "https://krust-gateway-controller.krust-gateway-system:18000" {
 		t.Errorf("GW_XDS_ADDRESS %q", v)
 	}
 }
@@ -170,7 +170,7 @@ func TestEachGatewayGetsAPodDisruptionBudget(t *testing.T) {
 		t.Errorf("replicas unset: want 1, got %d", *dep.Spec.Replicas)
 	}
 	var pdb policyv1.PodDisruptionBudget
-	if err := r.Get(context.Background(), types.NamespacedName{Namespace: "web", Name: "pingora-edge"}, &pdb); err != nil {
+	if err := r.Get(context.Background(), types.NamespacedName{Namespace: "web", Name: "krust-edge"}, &pdb); err != nil {
 		t.Fatal(err)
 	}
 	if pdb.Spec.MaxUnavailable.IntValue() != 1 || pdb.Spec.Selector.MatchLabels[gatewayLabel] != "edge" {

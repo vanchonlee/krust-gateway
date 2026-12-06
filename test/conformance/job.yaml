@@ -32,7 +32,7 @@ spec:
         args:
         - -test.v
         - -test.timeout=120m
-        - -gateway-class=pingora
+        - -gateway-class=krust
         - -conformance-profiles=GATEWAY-HTTP,GATEWAY-GRPC,GATEWAY-TLS,GATEWAY-TCP,GATEWAY-UDP
         - -supported-features=FEATURES
         - -cleanup-base-resources=false
@@ -43,8 +43,8 @@ spec:
         # The report, as submitted to conformance/reports upstream.
         - -report-output=/report/report.yaml
         - -organization=vanchonlee
-        - -project=pingora-gateway
-        - -url=https://github.com/vanchonlee/pingora-gateway
+        - -project=krust-gateway
+        - -url=https://github.com/vanchonlee/krust-gateway
         - -version=IMPLEMENTATION_VERSION
         - -contact=@vanchonlee
         # Required in reports from Gateway API v1.8, whose suite has the

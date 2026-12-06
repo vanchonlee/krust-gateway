@@ -104,7 +104,7 @@ func NewCA(now time.Time) (certPEM, keyPEM []byte, err error) {
 	}
 	tmpl := &x509.Certificate{
 		SerialNumber:          serial,
-		Subject:               pkix.Name{CommonName: "pingora-gw xDS CA"},
+		Subject:               pkix.Name{CommonName: "krust-gateway xDS CA"},
 		NotBefore:             now.Add(-time.Hour),
 		NotAfter:              now.Add(caValidity),
 		IsCA:                  true,
@@ -156,8 +156,8 @@ func ParseCA(certPEM, keyPEM []byte) (*CA, error) {
 }
 
 // ServerName is the name proxies check the server certificate against: the
-// host of the address they are given, e.g. "pingora-gateway-controller.pingora-gateway-system" for
-// "https://pingora-gateway-controller.pingora-gateway-system:18000".
+// host of the address they are given, e.g. "krust-gateway-controller.krust-gateway-system" for
+// "https://krust-gateway-controller.krust-gateway-system:18000".
 func ServerName(address string) (string, error) {
 	u, err := url.Parse(address)
 	if err != nil {

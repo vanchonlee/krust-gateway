@@ -7,7 +7,7 @@ edition = "2024"
 rust-version = "1.88"
 publish = false
 license = "Apache-2.0"
-repository = "https://github.com/vanchonlee/pingora-gateway"
+repository = "https://github.com/vanchonlee/krust-gateway"
 
 [workspace.dependencies]
 gw-model = { path = "crates/gw-model" }

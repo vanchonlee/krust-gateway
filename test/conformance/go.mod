@@ -1,4 +1,4 @@
-module github.com/vanchonlee/pingora-gateway/test/conformance
+module github.com/vanchonlee/krust-gateway/test/conformance
 
 go 1.27.0
 

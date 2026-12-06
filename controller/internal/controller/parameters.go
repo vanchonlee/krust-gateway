@@ -8,7 +8,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
 
-	paramsv1 "github.com/vanchonlee/pingora-gateway/controller/api/v1alpha1"
+	paramsv1 "github.com/vanchonlee/krust-gateway/controller/api/v1alpha1"
 )
 
 // proxySettings is how a Gateway's proxies run: the controller's flags,

@@ -1,13 +1,13 @@
 apiVersion: v2
-name: pingora-gateway
+name: krust-gateway
 description: Kubernetes Gateway API implementation with a Go controller and a Rust data plane built on Pingora.
 type: application
 # Both are set to the release version by the release workflow.
-version: 0.2.3
-appVersion: "0.2.3"
-home: https://github.com/vanchonlee/pingora-gateway
+version: 0.3.0
+appVersion: "0.3.0"
+home: https://github.com/vanchonlee/krust-gateway
 sources:
-  - https://github.com/vanchonlee/pingora-gateway
+  - https://github.com/vanchonlee/krust-gateway
 annotations:
   artifacthub.io/license: Apache-2.0
 keywords: [gateway-api, ingress, pingora, proxy]

@@ -1,5 +1,5 @@
 # A Gateway, an HTTPRoute and an echo backend, to check an installation
-# by hand on any cluster with pingora-gateway installed.
+# by hand on any cluster with krust-gateway installed.
 apiVersion: v1
 kind: Namespace
 metadata: {name: smoke}
@@ -31,7 +31,7 @@ apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway
 metadata: {namespace: smoke, name: edge}
 spec:
-  gatewayClassName: pingora
+  gatewayClassName: krust
   listeners:
   - {name: http, port: 80, protocol: HTTP}
 ---
@@ -44,5 +44,5 @@ spec:
   - matches: [{path: {type: PathPrefix, value: /}}]
     filters:
     - type: RequestHeaderModifier
-      requestHeaderModifier: {set: [{name: x-gateway, value: pingora}]}
+      requestHeaderModifier: {set: [{name: x-gateway, value: krust}]}
     backendRefs: [{name: echo, port: 8080}]

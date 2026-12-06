@@ -4,7 +4,7 @@
 
 Please do not open a public issue for security problems. Report them
 privately through GitHub's
-[private vulnerability reporting](https://github.com/vanchonlee/pingora-gateway/security/advisories/new)
+[private vulnerability reporting](https://github.com/vanchonlee/krust-gateway/security/advisories/new)
 for this repository, or by email to security@krust.io.
 
 Include what you found, how to reproduce it, and the version or commit. You
@@ -23,4 +23,4 @@ The project is pre-1.0: fixes go to the latest release only.
   clusters.
 - The controller reads Secrets of type `kubernetes.io/tls` and creates
   ServiceAccounts, Deployments and Services; the RBAC it needs is in
-  `charts/pingora-gateway/templates/rbac.yaml`.
+  `charts/krust-gateway/templates/rbac.yaml`.

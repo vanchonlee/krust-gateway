@@ -11,13 +11,13 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
 
-	"github.com/vanchonlee/pingora-gateway/controller/internal/compile"
+	"github.com/vanchonlee/krust-gateway/controller/internal/compile"
 )
 
 func testGateway(listeners ...gwv1.Listener) *gwv1.Gateway {
 	return &gwv1.Gateway{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "web", Name: "edge", Generation: 3},
-		Spec:       gwv1.GatewaySpec{GatewayClassName: "pingora", Listeners: listeners},
+		Spec:       gwv1.GatewaySpec{GatewayClassName: "krust", Listeners: listeners},
 	}
 }
 
@@ -87,14 +87,14 @@ func TestInvalidRouteKinds(t *testing.T) {
 
 func TestRouteParentsKeepOtherControllers(t *testing.T) {
 	other := gwv1.RouteParentStatus{ParentRef: gwv1.ParentReference{Name: "theirs"}, ControllerName: "example.com/other"}
-	stale := gwv1.RouteParentStatus{ParentRef: gwv1.ParentReference{Name: "gone"}, ControllerName: "github.com/vanchonlee/pingora-gateway"}
+	stale := gwv1.RouteParentStatus{ParentRef: gwv1.ParentReference{Name: "gone"}, ControllerName: "github.com/vanchonlee/krust-gateway"}
 	ours := []compile.ParentStatus{{
 		ParentRef: gwv1.ParentReference{Name: "edge"},
 		Conditions: []compile.RouteCondition{
 			{Type: gwv1.RouteConditionAccepted, Status: true, Reason: gwv1.RouteReasonAccepted},
 		},
 	}}
-	got := routeParents([]gwv1.RouteParentStatus{other, stale}, ours, "github.com/vanchonlee/pingora-gateway", 7)
+	got := routeParents([]gwv1.RouteParentStatus{other, stale}, ours, "github.com/vanchonlee/krust-gateway", 7)
 	if len(got) != 2 || got[0].ControllerName != "example.com/other" || got[1].ParentRef.Name != "edge" {
 		t.Fatalf("parents %+v", got)
 	}
@@ -102,7 +102,7 @@ func TestRouteParentsKeepOtherControllers(t *testing.T) {
 		t.Errorf("Accepted %+v", c)
 	}
 	// Recomputing gives an equal result, so nothing is written again.
-	again := routeParents(got, ours, "github.com/vanchonlee/pingora-gateway", 7)
+	again := routeParents(got, ours, "github.com/vanchonlee/krust-gateway", 7)
 	if !equalParents(got, again) {
 		t.Errorf("not stable:\n%+v\n%+v", got, again)
 	}
@@ -131,12 +131,12 @@ func TestRouteParentsDoNotChangeExistingStatus(t *testing.T) {
 	stale := []compile.ParentStatus{{ParentRef: ref, Conditions: []compile.RouteCondition{
 		{Type: gwv1.RouteConditionResolvedRefs, Status: false, Reason: gwv1.RouteReasonBackendNotFound},
 	}}}
-	existing := routeParents(nil, stale, "github.com/vanchonlee/pingora-gateway", 1)
+	existing := routeParents(nil, stale, "github.com/vanchonlee/krust-gateway", 1)
 
 	fixed := []compile.ParentStatus{{ParentRef: ref, Conditions: []compile.RouteCondition{
 		{Type: gwv1.RouteConditionResolvedRefs, Status: true, Reason: gwv1.RouteReasonResolvedRefs},
 	}}}
-	got := routeParents(existing, fixed, "github.com/vanchonlee/pingora-gateway", 2)
+	got := routeParents(existing, fixed, "github.com/vanchonlee/krust-gateway", 2)
 	if c := cond(existing[0].Conditions, "ResolvedRefs"); c.Status != metav1.ConditionFalse || c.ObservedGeneration != 1 {
 		t.Errorf("existing status was changed: %+v", c)
 	}

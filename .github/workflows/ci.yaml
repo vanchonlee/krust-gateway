@@ -31,7 +31,7 @@ jobs:
       - run: make lint
       - run: make test
       - run: make e2e-local
-      - run: helm lint --strict charts/pingora-gateway
+      - run: helm lint --strict charts/krust-gateway
 
   # The upstream Gateway API conformance suite on kind (test/conformance).
   # About half an hour, most of it building the proxy, so it runs on main
@@ -64,12 +64,12 @@ jobs:
           context: .
           file: build/proxy.Dockerfile
           load: true
-          tags: pingora-gateway-proxy:ci
+          tags: krust-gateway-proxy:ci
           cache-from: type=gha,scope=proxy
           cache-to: type=gha,scope=proxy,mode=max
       - run: test/conformance/run.sh
         env:
-          PROXY_IMAGE: pingora-gateway-proxy:ci
+          PROXY_IMAGE: krust-gateway-proxy:ci
       - if: always()
         uses: actions/upload-artifact@v4
         with:

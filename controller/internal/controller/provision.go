@@ -17,7 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
 
-	gwv1alpha1 "github.com/vanchonlee/pingora-gateway/controller/gen/gw/v1alpha1"
+	gwv1alpha1 "github.com/vanchonlee/krust-gateway/controller/gen/gw/v1alpha1"
 )
 
 const gatewayLabel = "gateway.networking.k8s.io/gateway-name"
@@ -25,7 +25,7 @@ const gatewayLabel = "gateway.networking.k8s.io/gateway-name"
 // ProxyName is the name of the Deployment, Service and ServiceAccount that
 // serve the Gateway of that name, in its namespace.
 func ProxyName(gateway string) string {
-	name := "pingora-" + gateway
+	name := "krust-" + gateway
 	if len(name) > 63 {
 		name = name[:63]
 	}

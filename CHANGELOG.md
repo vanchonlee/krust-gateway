@@ -4,6 +4,33 @@ All notable changes are listed here. The project follows
 [Semantic Versioning](https://semver.org/); before 1.0, minor versions may
 break the contract or flags.
 
+## v0.3.0 (2026-12-06)
+
+Changed:
+
+- **The project is now called Krust Gateway** (was pingora-gateway).
+  Pingora is a trademark of Cloudflare, and a project that is not theirs
+  should not carry it in its name. Nothing else changes in this release,
+  but every name does, so installing it is a new installation, not an
+  upgrade:
+
+  | | before | now |
+  |---|---|---|
+  | Repository | `vanchonlee/pingora-gateway` | `vanchonlee/krust-gateway` |
+  | Images | `pingora-gateway-controller`, `pingora-gateway-proxy` | `krust-gateway-controller`, `krust-gateway-proxy` |
+  | Chart | `charts/pingora-gateway` | `charts/krust-gateway` |
+  | Namespace | `pingora-gateway-system` | `krust-gateway-system` |
+  | GatewayClass | `pingora` | `krust` |
+  | `spec.controllerName` | `github.com/vanchonlee/pingora-gateway` | `gateway.krust.io/gateway-controller` |
+  | A Gateway's proxy | `pingora-<gateway>` | `krust-<gateway>` |
+  | Go module | `github.com/vanchonlee/pingora-gateway/...` | `github.com/vanchonlee/krust-gateway/...` |
+
+  To move a cluster over: install this release next to the old one, change
+  `gatewayClassName` of each Gateway to `krust` (its proxy and Service are
+  created anew, so its address changes), then uninstall the old release.
+  The `gateway.krust.io` API group and the releases, images and charts up
+  to v0.2.3 stay as they are.
+
 ## v0.2.3 (2026-12-06)
 
 Changed:

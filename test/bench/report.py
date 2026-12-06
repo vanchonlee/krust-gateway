@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Prints the results of test/bench/run.sh side by side, as Markdown.
 
-    test/bench/report.py .bench/pingora.json .bench/envoy-gateway.json
+    test/bench/report.py .bench/krust-gateway.json .bench/envoy-gateway.json
 """
 import json
 import sys

@@ -6,9 +6,9 @@ package controller
 import (
 	"github.com/envoyproxy/go-control-plane/pkg/cache/types"
 
-	gwv1alpha1 "github.com/vanchonlee/pingora-gateway/controller/gen/gw/v1alpha1"
-	"github.com/vanchonlee/pingora-gateway/controller/internal/compile"
-	"github.com/vanchonlee/pingora-gateway/controller/internal/xds"
+	gwv1alpha1 "github.com/vanchonlee/krust-gateway/controller/gen/gw/v1alpha1"
+	"github.com/vanchonlee/krust-gateway/controller/internal/compile"
+	"github.com/vanchonlee/krust-gateway/controller/internal/xds"
 )
 
 // Publish replaces everything the cache holds for one Gateway, identified by

@@ -1,4 +1,4 @@
-// Package v1alpha1 holds pingora-gateway's own API, group gateway.krust.io.
+// Package v1alpha1 holds krust-gateway's own API, group gateway.krust.io.
 //
 // +kubebuilder:object:generate=true
 // +groupName=gateway.krust.io

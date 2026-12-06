@@ -41,8 +41,8 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - run: |
-          CONTROLLER_IMAGE=$REGISTRY/pingora-gateway-controller:${TAG#v} \
-          PROXY_IMAGE=$REGISTRY/pingora-gateway-proxy:${TAG#v} \
+          CONTROLLER_IMAGE=$REGISTRY/krust-gateway-controller:${TAG#v} \
+          PROXY_IMAGE=$REGISTRY/krust-gateway-proxy:${TAG#v} \
           CONFORMANCE_VERSION=$TAG \
             test/conformance/run.sh
       - name: Report on the release

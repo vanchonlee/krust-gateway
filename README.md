@@ -1,6 +1,6 @@
 <h1 align="center">
   <img src="docs/img/logo.svg" alt="" width="96"><br>
-  pingora-gateway
+  Krust Gateway
 </h1>
 
 <p align="center">
@@ -8,14 +8,14 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/vanchonlee/pingora-gateway/releases/latest"><img src="https://img.shields.io/github/v/release/vanchonlee/pingora-gateway?label=release" alt="Latest release"></a>
-  <a href="https://github.com/vanchonlee/pingora-gateway/actions/workflows/ci.yaml"><img src="https://github.com/vanchonlee/pingora-gateway/actions/workflows/ci.yaml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/vanchonlee/krust-gateway/releases/latest"><img src="https://img.shields.io/github/v/release/vanchonlee/krust-gateway?label=release" alt="Latest release"></a>
+  <a href="https://github.com/vanchonlee/krust-gateway/actions/workflows/ci.yaml"><img src="https://github.com/vanchonlee/krust-gateway/actions/workflows/ci.yaml/badge.svg" alt="CI"></a>
   <a href="docs/conformance.md"><img src="https://img.shields.io/badge/Gateway%20API-v1.7.0%20conformant-326CE5?logo=kubernetes&logoColor=white" alt="Gateway API v1.7.0 conformant"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-blue" alt="License: Apache 2.0"></a>
   <br>
   <img src="https://img.shields.io/badge/data%20plane-Rust-000000?logo=rust" alt="Rust data plane">
   <img src="https://img.shields.io/badge/control%20plane-Go-00ADD8?logo=go&logoColor=white" alt="Go control plane">
-  <a href="https://github.com/vanchonlee/pingora-gateway/stargazers"><img src="https://img.shields.io/github/stars/vanchonlee/pingora-gateway?style=flat" alt="Stars"></a>
+  <a href="https://github.com/vanchonlee/krust-gateway/stargazers"><img src="https://img.shields.io/github/stars/vanchonlee/krust-gateway?style=flat" alt="Stars"></a>
 </p>
 
 <p align="center">
@@ -66,20 +66,22 @@ proxy Deployment per Gateway (Rust, Pingora) applies it, without restarts.
   method, a comparison with Envoy Gateway on the same setup, and the limits
   of both.
 
-**Status: early (v0.2.3).** Conformance runs on kind in CI; it has also run
+**Status: early (v0.3.0).** Conformance runs on kind in CI; it has also run
 on a small k3s cluster, but not yet in production. The xDS contract
 (`gw.v1alpha1`), the `gateway.krust.io` API and the flags may still change.
 
 > [!NOTE]
-> This project is not affiliated with or endorsed by Cloudflare; it uses
-> Pingora as a library.
+> Krust Gateway is open source under the Apache License 2.0, from the maker
+> of [Krust](https://krust.io), and runs on its own. Up to v0.2.3 it was
+> called pingora-gateway. It is not affiliated with or endorsed by
+> Cloudflare; it uses Pingora as a library.
 
 ## Install
 
-Each [release](https://github.com/vanchonlee/pingora-gateway/releases)
+Each [release](https://github.com/vanchonlee/krust-gateway/releases)
 publishes images for linux/amd64 and linux/arm64 to GHCR, a Helm chart, and
 an `install.yaml` rendered from it. The controller runs in
-`pingora-gateway-system`; the chart also creates the GatewayClass `pingora`.
+`krust-gateway-system`; the chart also creates the GatewayClass `krust`.
 
 1. The Gateway API CRDs, if the cluster does not have them (v1.7.0 is the
    version the controller is built and tested against):
@@ -91,38 +93,38 @@ an `install.yaml` rendered from it. The controller runs in
 2. The controller, with Helm:
 
    ```sh
-   helm install pingora-gateway oci://ghcr.io/vanchonlee/charts/pingora-gateway \
-     --version 0.2.3 --namespace pingora-gateway-system --create-namespace
+   helm install krust-gateway oci://ghcr.io/vanchonlee/charts/krust-gateway \
+     --version 0.3.0 --namespace krust-gateway-system --create-namespace
    ```
 
    or without Helm:
 
    ```sh
-   kubectl apply -f https://github.com/vanchonlee/pingora-gateway/releases/download/v0.2.3/install.yaml
+   kubectl apply -f https://github.com/vanchonlee/krust-gateway/releases/download/v0.3.0/install.yaml
    ```
 
 3. A Gateway and a route:
 
    ```sh
-   kubectl apply -f https://raw.githubusercontent.com/vanchonlee/pingora-gateway/v0.2.3/deploy/kind/smoke.yaml
+   kubectl apply -f https://raw.githubusercontent.com/vanchonlee/krust-gateway/v0.3.0/deploy/kind/smoke.yaml
    kubectl -n smoke wait gateway/edge --for=condition=Programmed
-   kubectl -n smoke port-forward svc/pingora-edge 8080:80 &
+   kubectl -n smoke port-forward svc/krust-edge 8080:80 &
    curl -s localhost:8080/ | grep -i x-gateway
    ```
 
 Each Gateway gets a Deployment, a PodDisruptionBudget and a Service named
-`pingora-<gateway>` in its namespace. Chart values (controller and proxy
+`krust-<gateway>` in its namespace. Chart values (controller and proxy
 replicas, proxy resources and placement, watched namespaces, pull secrets)
 are listed in
-[charts/pingora-gateway/values.yaml](charts/pingora-gateway/values.yaml):
-`helm show values oci://ghcr.io/vanchonlee/charts/pingora-gateway`.
+[charts/krust-gateway/values.yaml](charts/krust-gateway/values.yaml):
+`helm show values oci://ghcr.io/vanchonlee/charts/krust-gateway`.
 
 ### From source on kind
 
 Needs Docker, [kind](https://kind.sigs.k8s.io/), kubectl, Helm, Go and Rust
 (see [Build](#build)). `test/conformance/run.sh` builds both images, loads
-them into the kind cluster `pingora-gw`, installs the chart from
-`charts/pingora-gateway` with those images, runs the conformance suite and
+them into the kind cluster `krust-gw`, installs the chart from
+`charts/krust-gateway` with those images, runs the conformance suite and
 writes its report to `.kind/conformance-report.yaml`; `CONTROLLER_IMAGE`
 and `PROXY_IMAGE` make it use given images instead. It only ever uses
 `.kind/kubeconfig`, never your default kubeconfig. Once it has run,
@@ -169,7 +171,7 @@ Per-feature detail and where each piece lives: [docs/conformance.md](docs/confor
 | `test/local` | | Controller, proxy and an echo backend on one machine, checked with curl. |
 | `test/conformance` | Go | Upstream conformance suite as a Job in kind. Own module. |
 | `test/bench` | | Data plane benchmark on kind, also runnable against Envoy Gateway. |
-| `charts/pingora-gateway` | Helm | The controller chart and the `gateway.krust.io` CRDs; releases also render it to `install.yaml`. |
+| `charts/krust-gateway` | Helm | The controller chart and the `gateway.krust.io` CRDs; releases also render it to `install.yaml`. |
 | `build`, `deploy/kind` | | Dockerfiles; a smoke-test Gateway. |
 | `.github/workflows` | | CI (conformance on main), and the release: images, chart, `install.yaml` and the conformance report. |
 
@@ -194,14 +196,14 @@ Controller flags (`gw-controller -h` lists them all; the chart sets them from it
 
 | Flag | Default | What |
 | --- | --- | --- |
-| `-controller-name` | `github.com/vanchonlee/pingora-gateway` | `spec.controllerName` of the GatewayClasses it owns. |
+| `-controller-name` | `github.com/vanchonlee/krust-gateway` | `spec.controllerName` of the GatewayClasses it owns. |
 | `-proxy-image` | the proxy image of the same release | Image of the proxy Deployments. |
 | `-proxy-image-pull-secrets` | none | imagePullSecrets of proxy pods. |
-| `-xds-address` | `https://pingora-gateway-controller.pingora-gateway-system:18000` | How proxies reach the controller. |
+| `-xds-address` | `https://krust-gateway-controller.krust-gateway-system:18000` | How proxies reach the controller. |
 | `-gateway-namespaces`, `-backend-namespaces` | all | Limit what is watched, so RBAC can be Roles. |
 | `-proxy-replicas` | 2 | Proxy pods per Gateway. |
 | `-check-reachable` | true | Report a new Gateway Programmed only once the controller can connect to its proxy Service's cluster IP, so clients that use the address at once are not dropped while kube-proxy catches up; given up 30 s after the proxy is available. |
-| `-leader-elect`, `-leader-election-id` | true, `pingora-gateway-controller` | With several controller replicas, the holder of this Lease writes proxies and status; all serve xDS. |
+| `-leader-elect`, `-leader-election-id` | true, `krust-gateway-controller` | With several controller replicas, the holder of this Lease writes proxies and status; all serve xDS. |
 | `-proxy-cpu`, `-proxy-memory`, `-proxy-node-selector` | none | Proxy pod resources and placement. |
 | `-xds-insecure` | false | Plaintext xDS without token checks; see below. |
 
@@ -240,7 +242,7 @@ apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway
 metadata: {name: public, namespace: web}
 spec:
-  gatewayClassName: pingora
+  gatewayClassName: krust
   infrastructure:
     parametersRef: {group: gateway.krust.io, kind: GatewayParameters, name: public-edge}
   listeners: [{name: http, port: 80, protocol: HTTP}]
@@ -251,7 +253,7 @@ exist, sets Accepted False (InvalidParameters) on the Gateway, or on the
 GatewayClass, whose Gateways are then not handled. A Gateway with invalid
 parameters keeps being served with its proxies' last settings, so a typo
 does not take its traffic down. Helm installs the CRD with the chart but
-does not upgrade it: apply `charts/pingora-gateway/crds` after an upgrade.
+does not upgrade it: apply `charts/krust-gateway/crds` after an upgrade.
 
 The proxy is configured by the controller through `GW_*` environment
 variables, documented at the top of `proxy/crates/gw-proxy/src/main.rs`.
@@ -267,7 +269,7 @@ ways (`controller/internal/xdsauth`):
   for the host of `-xds-address` (renewed in memory), and hands proxies the CA
   certificate (`GW_XDS_CA`), the only one they trust for xDS.
 - **Proxy identity.** Each Gateway's proxies run as their own ServiceAccount
-  (`pingora-<gateway>`, no API token mounted) and present a projected token
+  (`krust-<gateway>`, no API token mounted) and present a projected token
   for the audience `gw-xds` (`-xds-audience`), re-read on every connection.
   The controller checks it with TokenReview, and every request on the stream
   may only name that Gateway's node ID; anything else is refused before the

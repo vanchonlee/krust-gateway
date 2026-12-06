@@ -1,4 +1,4 @@
-pingora-gateway {{ .Chart.AppVersion }} is installed in {{ .Release.Namespace }}.
+krust-gateway {{ .Chart.AppVersion }} is installed in {{ .Release.Namespace }}.
 
 {{- if .Values.gatewayClass.create }}
 

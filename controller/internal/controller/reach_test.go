@@ -17,7 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
 
-	"github.com/vanchonlee/pingora-gateway/controller/internal/xds"
+	"github.com/vanchonlee/krust-gateway/controller/internal/xds"
 )
 
 func availableSince(d time.Duration) *appsv1.Deployment {
@@ -95,10 +95,10 @@ func TestProgrammedOnceReachable(t *testing.T) {
 	if err := gwv1.Install(scheme); err != nil {
 		t.Fatal(err)
 	}
-	class := &gwv1.GatewayClass{ObjectMeta: metav1.ObjectMeta{Name: "pingora"}, Spec: gwv1.GatewayClassSpec{ControllerName: "example.com/gw"}}
+	class := &gwv1.GatewayClass{ObjectMeta: metav1.ObjectMeta{Name: "krust"}, Spec: gwv1.GatewayClassSpec{ControllerName: "example.com/gw"}}
 	gw := &gwv1.Gateway{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "web", Name: "edge", Generation: 1},
-		Spec: gwv1.GatewaySpec{GatewayClassName: "pingora", Listeners: []gwv1.Listener{
+		Spec: gwv1.GatewaySpec{GatewayClassName: "krust", Listeners: []gwv1.Listener{
 			{Name: "http", Port: 80, Protocol: gwv1.HTTPProtocolType},
 		}},
 	}
@@ -120,7 +120,7 @@ func TestProgrammedOnceReachable(t *testing.T) {
 
 	// The proxy comes up: the Deployment is available, the Service has a
 	// cluster IP.
-	key := types.NamespacedName{Namespace: "web", Name: "pingora-edge"}
+	key := types.NamespacedName{Namespace: "web", Name: "krust-edge"}
 	var dep appsv1.Deployment
 	if err := c.Get(ctx, key, &dep); err != nil {
 		t.Fatal(err)

@@ -1,6 +1,6 @@
 # Controller image. tag defaults to the chart's appVersion.
 image:
-  repository: ghcr.io/vanchonlee/pingora-gateway-controller
+  repository: ghcr.io/vanchonlee/krust-gateway-controller
   tag: ""
   pullPolicy: IfNotPresent
 
@@ -17,18 +17,18 @@ imagePullSecrets: []
 createNamespace: false
 
 # spec.controllerName of the GatewayClasses this controller owns.
-controllerName: github.com/vanchonlee/pingora-gateway
+controllerName: gateway.krust.io/gateway-controller
 
 gatewayClass:
   # Creates a GatewayClass pointing at this controller.
   create: true
-  name: pingora
+  name: krust
 
 # Proxies: one Deployment and Service per Gateway, created by the controller
 # in the Gateway's namespace.
 proxy:
   image:
-    repository: ghcr.io/vanchonlee/pingora-gateway-proxy
+    repository: ghcr.io/vanchonlee/krust-gateway-proxy
     # Defaults to the chart's appVersion.
     tag: ""
   # Names of imagePullSecrets for proxy pods. The controller does not copy

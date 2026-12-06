@@ -24,8 +24,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
-	gwv1alpha1 "github.com/vanchonlee/pingora-gateway/controller/gen/gw/v1alpha1"
-	"github.com/vanchonlee/pingora-gateway/controller/internal/xds"
+	gwv1alpha1 "github.com/vanchonlee/krust-gateway/controller/gen/gw/v1alpha1"
+	"github.com/vanchonlee/krust-gateway/controller/internal/xds"
 )
 
 // reviewer knows a fixed set of tokens.
@@ -43,12 +43,12 @@ func (r reviewer) Review(_ context.Context, token string) (Identity, error) {
 }
 
 var tokens = reviewer{
-	"edge":       {Namespace: "web", Name: "pingora-edge"},
-	"other-ns":   {Namespace: "shop", Name: "pingora-edge"},
+	"edge":       {Namespace: "web", Name: "krust-edge"},
+	"other-ns":   {Namespace: "shop", Name: "krust-edge"},
 	"default-sa": {Namespace: "web", Name: "default"},
 }
 
-const serverName = "pingora-gateway-controller.pingora-gateway-system"
+const serverName = "krust-gateway-controller.krust-gateway-system"
 
 // serve starts an xDS server with TLS and token checks, holding one
 // listener for Gateway web/edge and one for web/admin. It returns a client
@@ -73,7 +73,7 @@ func serveWithDial(t *testing.T) (*grpc.ClientConn, func(context.Context, string
 	if err != nil {
 		t.Fatal(err)
 	}
-	auth := &Authenticator{Reviewer: tokens, ServiceAccount: func(gw string) string { return "pingora-" + gw }}
+	auth := &Authenticator{Reviewer: tokens, ServiceAccount: func(gw string) string { return "krust-" + gw }}
 	ctx, cancel := context.WithCancel(context.Background())
 	srv := xds.NewServer(ctx, c, grpc.Creds(credentials.NewTLS(tlsCfg)), grpc.StreamInterceptor(auth.Stream))
 	lis := bufconn.Listen(1 << 20)
@@ -218,10 +218,10 @@ func TestTokenReviewer(t *testing.T) {
 			},
 		}).Build()
 	}
-	sa := authnv1.UserInfo{Username: "system:serviceaccount:web:pingora-edge"}
+	sa := authnv1.UserInfo{Username: "system:serviceaccount:web:krust-edge"}
 	ok := authnv1.TokenReviewStatus{Authenticated: true, User: sa, Audiences: []string{"gw-xds"}}
 	id, err := TokenReviewer{Client: answer(ok), Audience: "gw-xds"}.Review(context.Background(), "t")
-	if err != nil || id != (Identity{Namespace: "web", Name: "pingora-edge"}) {
+	if err != nil || id != (Identity{Namespace: "web", Name: "krust-edge"}) {
 		t.Errorf("valid token: %v, %v", id, err)
 	}
 
@@ -251,7 +251,7 @@ func TestTokenReviewer(t *testing.T) {
 
 func TestServiceAccountUsername(t *testing.T) {
 	for user, want := range map[string]bool{
-		"system:serviceaccount:web:pingora-edge": true,
+		"system:serviceaccount:web:krust-edge": true,
 		"system:serviceaccount:web":              false,
 		"system:serviceaccount::x":               false,
 		"system:serviceaccount:web:a:b":          false,

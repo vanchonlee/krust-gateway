@@ -17,7 +17,7 @@ import (
 	authnv1 "k8s.io/api/authentication/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/vanchonlee/pingora-gateway/controller/internal/xds"
+	"github.com/vanchonlee/krust-gateway/controller/internal/xds"
 )
 
 // Identity is the ServiceAccount a token was issued to.

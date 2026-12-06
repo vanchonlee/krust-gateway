@@ -3082,7 +3082,7 @@ const file_gw_v1alpha1_resources_proto_rawDesc = "" +
 	"\x1aLOAD_BALANCING_UNSPECIFIED\x10\x00\x12\x1e\n" +
 	"\x1aLOAD_BALANCING_ROUND_ROBIN\x10\x01\x12 \n" +
 	"\x1cLOAD_BALANCING_LEAST_REQUEST\x10\x02\x12\"\n" +
-	"\x1eLOAD_BALANCING_CONSISTENT_HASH\x10\x03BMZKgithub.com/vanchonlee/pingora-gateway/controller/gen/gw/v1alpha1;gwv1alpha1b\x06proto3"
+	"\x1eLOAD_BALANCING_CONSISTENT_HASH\x10\x03BKZIgithub.com/vanchonlee/krust-gateway/controller/gen/gw/v1alpha1;gwv1alpha1b\x06proto3"
 
 var (
 	file_gw_v1alpha1_resources_proto_rawDescOnce sync.Once

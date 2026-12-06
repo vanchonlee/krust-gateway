@@ -14,7 +14,7 @@ import (
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
 	gwv1beta1 "sigs.k8s.io/gateway-api/apis/v1beta1"
 
-	paramsv1 "github.com/vanchonlee/pingora-gateway/controller/api/v1alpha1"
+	paramsv1 "github.com/vanchonlee/krust-gateway/controller/api/v1alpha1"
 )
 
 // Kinds says which Gateway API kinds the cluster serves, and in which

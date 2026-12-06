@@ -2,21 +2,21 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ include "pingora-gateway.name" . }}
+  name: {{ include "krust-gateway.name" . }}
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "pingora-gateway.labels" . | nindent 4 }}
+    {{- include "krust-gateway.labels" . | nindent 4 }}
 spec:
   # Every replica serves xDS; the one holding the leader Lease writes
   # proxies and status.
   replicas: {{ .Values.replicas }}
   selector:
     matchLabels:
-      {{- include "pingora-gateway.selectorLabels" . | nindent 6 }}
+      {{- include "krust-gateway.selectorLabels" . | nindent 6 }}
   template:
     metadata:
       labels:
-        {{- include "pingora-gateway.selectorLabels" . | nindent 8 }}
+        {{- include "krust-gateway.selectorLabels" . | nindent 8 }}
         {{- with .Values.podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -25,7 +25,7 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
     spec:
-      serviceAccountName: {{ include "pingora-gateway.name" . }}
+      serviceAccountName: {{ include "krust-gateway.name" . }}
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
@@ -44,7 +44,7 @@ spec:
         args:
         - -controller-name={{ .Values.controllerName }}
         - -proxy-image={{ .Values.proxy.image.repository }}:{{ $proxyTag }}
-        - -xds-address={{ include "pingora-gateway.xdsAddress" . }}
+        - -xds-address={{ include "krust-gateway.xdsAddress" . }}
         - -xds-audience={{ .Values.xds.audience }}
         - -xds-ca-secret={{ .Values.xds.caSecret }}
         - -metrics-listen=:{{ .Values.metrics.port }}

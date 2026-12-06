@@ -28,7 +28,7 @@ package gw.v1alpha1;
 
 import "google/protobuf/duration.proto";
 
-option go_package = "github.com/vanchonlee/pingora-gateway/controller/gen/gw/v1alpha1;gwv1alpha1";
+option go_package = "github.com/vanchonlee/krust-gateway/controller/gen/gw/v1alpha1;gwv1alpha1";
 
 // ---------------------------------------------------------------------------
 // Listeners

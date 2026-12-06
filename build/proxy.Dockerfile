@@ -1,5 +1,5 @@
 # Proxy image. Build from the repository root:
-#   docker build -f build/proxy.Dockerfile -t pingora-gateway-proxy:dev .
+#   docker build -f build/proxy.Dockerfile -t krust-gateway-proxy:dev .
 FROM rust:1.93-bookworm AS build
 RUN apt-get update && apt-get install -y --no-install-recommends cmake clang libclang-dev && rm -rf /var/lib/apt/lists/*
 WORKDIR /src

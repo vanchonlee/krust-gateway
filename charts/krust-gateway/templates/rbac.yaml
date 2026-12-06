@@ -1,9 +1,9 @@
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: {{ include "pingora-gateway.name" . }}
+  name: {{ include "krust-gateway.name" . }}
   labels:
-    {{- include "pingora-gateway.labels" . | nindent 4 }}
+    {{- include "krust-gateway.labels" . | nindent 4 }}
 rules:
 - apiGroups: [gateway.networking.k8s.io]
   resources: [gatewayclasses, gateways, listenersets, httproutes, grpcroutes, tlsroutes, tcproutes, udproutes, referencegrants,
@@ -54,27 +54,27 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: {{ include "pingora-gateway.name" . }}
+  name: {{ include "krust-gateway.name" . }}
   labels:
-    {{- include "pingora-gateway.labels" . | nindent 4 }}
+    {{- include "krust-gateway.labels" . | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: {{ include "pingora-gateway.name" . }}
+  name: {{ include "krust-gateway.name" . }}
 subjects:
 - kind: ServiceAccount
   namespace: {{ .Release.Namespace }}
-  name: {{ include "pingora-gateway.name" . }}
+  name: {{ include "krust-gateway.name" . }}
 ---
 # The CA of the xDS server certificate, created by the controller on first
 # start. RBAC cannot limit create to one name.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  name: {{ include "pingora-gateway.name" . }}-xds-ca
+  name: {{ include "krust-gateway.name" . }}-xds-ca
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "pingora-gateway.labels" . | nindent 4 }}
+    {{- include "krust-gateway.labels" . | nindent 4 }}
 rules:
 - apiGroups: [""]
   resources: [secrets]
@@ -87,28 +87,28 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: {{ include "pingora-gateway.name" . }}-xds-ca
+  name: {{ include "krust-gateway.name" . }}-xds-ca
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "pingora-gateway.labels" . | nindent 4 }}
+    {{- include "krust-gateway.labels" . | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
-  name: {{ include "pingora-gateway.name" . }}-xds-ca
+  name: {{ include "krust-gateway.name" . }}-xds-ca
 subjects:
 - kind: ServiceAccount
   namespace: {{ .Release.Namespace }}
-  name: {{ include "pingora-gateway.name" . }}
+  name: {{ include "krust-gateway.name" . }}
 ---
 # Leader election: a Lease in the release namespace, and the events
 # recording who leads.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  name: {{ include "pingora-gateway.name" . }}-leader-election
+  name: {{ include "krust-gateway.name" . }}-leader-election
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "pingora-gateway.labels" . | nindent 4 }}
+    {{- include "krust-gateway.labels" . | nindent 4 }}
 rules:
 - apiGroups: [coordination.k8s.io]
   resources: [leases]
@@ -120,15 +120,15 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: {{ include "pingora-gateway.name" . }}-leader-election
+  name: {{ include "krust-gateway.name" . }}-leader-election
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "pingora-gateway.labels" . | nindent 4 }}
+    {{- include "krust-gateway.labels" . | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
-  name: {{ include "pingora-gateway.name" . }}-leader-election
+  name: {{ include "krust-gateway.name" . }}-leader-election
 subjects:
 - kind: ServiceAccount
   namespace: {{ .Release.Namespace }}
-  name: {{ include "pingora-gateway.name" . }}
+  name: {{ include "krust-gateway.name" . }}
