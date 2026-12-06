@@ -62,6 +62,12 @@ check "encoded dot segments too" "GET /internal/users" \
   "$(curl -s --path-as-is -H 'host: api.example.com' 'localhost:8080/old/%2e%2E/v1/users')"
 check "a header the route sets survives the client naming it in Connection" "x-gateway: krust" \
   "$(curl -s -H 'host: api.example.com' -H 'connection: close, x-gateway' -H 'x-gateway: client' localhost:8080/v1)"
+check "x-forwarded-for: the client's address, after what the request carried" "x-forwarded-for: 203.0.113.9, 127.0.0.1" \
+  "$(curl -s -H 'host: api.example.com' -H 'X-Forwarded-For: 203.0.113.9' localhost:8080/v1 | tr 'A-Z' 'a-z')"
+check "x-forwarded-proto: the listener's protocol, not the client's claim" "x-forwarded-proto: http" \
+  "$(curl -s -H 'host: api.example.com' -H 'X-Forwarded-Proto: https' localhost:8080/v1 | tr 'A-Z' 'a-z' | grep x-forwarded-proto)"
+check "x-forwarded-proto: https on an HTTPS listener" "x-forwarded-proto: https" \
+  "$(curl -s --cacert "$tmp/cert.pem" --resolve api.example.com:8443:127.0.0.1 https://api.example.com:8443/v1/users | tr 'A-Z' 'a-z')"
 check "a request shorter than the HTTP/2 preface is answered" "404" \
   "$(exec 3<>/dev/tcp/127.0.0.1/8080; printf 'GET / HTTP/1.0\r\n\r\n' >&3; timeout 5 head -1 <&3)"
 code() { curl -s -o /dev/null -w '%{http_code}' -H 'host: api.example.com' "localhost:8080$1"; }

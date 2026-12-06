@@ -41,6 +41,16 @@ Security:
 - A `vulnerabilities` workflow scans the Go and Rust dependencies on every
   change to them, and the latest release's images every week.
 
+Changed:
+
+- **Backends are told who the client is.** The proxy adds the address the
+  connection came from to the end of `X-Forwarded-For`, keeping what the
+  request already carried in front of it, and sets `X-Forwarded-Proto` to
+  the listener's protocol whatever the client sent. Before, both headers
+  went to the backend exactly as the client wrote them. Only the last
+  address in `X-Forwarded-For` is the proxy's own observation. A route's
+  RequestHeaderModifier still has the last word on both.
+
 Added:
 
 - **Metrics for client connections.** `gw_http_connections_total` and

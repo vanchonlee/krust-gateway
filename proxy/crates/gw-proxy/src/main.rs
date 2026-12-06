@@ -183,7 +183,8 @@ impl ProxyHttp for GatewayProxy {
             ctx.authority = authority(req).to_string();
             ctx.path = req.uri.path().to_string();
         }
-        sanitize::request(session.req_header_mut());
+        let client = session.client_addr().and_then(|a| a.as_inet()).map(|a| a.ip());
+        sanitize::request(session.req_header_mut(), client, self.scheme == Scheme::Https);
         ctx.admitted = limit::try_admit();
         if ctx.admitted.is_none() {
             METRICS.rejected.with(&labels(&[("port", &self.port.to_string()), ("kind", "http")])).inc();
