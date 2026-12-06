@@ -25,7 +25,9 @@ The project is pre-1.0: fixes go to the latest release only.
 - Requests: `.` and `..` path segments are resolved before routing;
   requests with conflicting `Content-Length` or malformed
   `Transfer-Encoding` are refused; headers a client names in `Connection`
-  are removed before a route's filters run. Connections that send no
+  are removed before a route's filters run; the client's address is added
+  to `X-Forwarded-For` and `X-Forwarded-Proto` is set, so a client cannot
+  pass for another address or for HTTPS. Connections that send no
   request are closed after 60 s, idle HTTP/2 connections after an hour.
 - Pods: controller and proxies run as non-root with a read-only root
   filesystem, no capabilities and the default seccomp profile, in

@@ -1,18 +1,50 @@
 //! What the proxy does to a request before it is routed, so that routing
-//! and the backend see the same request, and a client cannot undo what a
-//! route adds.
+//! and the backend see the same request, a client cannot undo what a route
+//! adds, and the backend learns who the client is.
+
+use std::net::IpAddr;
 
 use http::Uri;
 use http::header::{CONNECTION, HeaderName, HeaderValue};
 use http::uri::PathAndQuery;
 use pingora::http::RequestHeader;
 
-/// Prepares a request for routing.
-pub fn request(req: &mut RequestHeader) {
+const X_FORWARDED_FOR: HeaderName = HeaderName::from_static("x-forwarded-for");
+const X_FORWARDED_PROTO: HeaderName = HeaderName::from_static("x-forwarded-proto");
+
+/// Prepares a request for routing. `client` is the address the connection
+/// came from and `https` whether the listener terminated TLS.
+pub fn request(req: &mut RequestHeader, client: Option<IpAddr>, https: bool) {
     drop_nominated_headers(req);
     if let Some(uri) = normalized(&req.uri) {
         req.set_uri(uri);
     }
+    forwarded(req, client, https);
+}
+
+/// Tells the backend where the request came from.
+///
+/// The client's address goes to the end of X-Forwarded-For, after whatever
+/// the request already carried: a load balancer in front of the gateway may
+/// have put the real client there. The last address is therefore the only
+/// one this proxy vouches for; the ones before it are the client's word.
+/// X-Forwarded-Proto is the listener's protocol, whatever the client sent.
+/// A route's filters run later and can change both.
+fn forwarded(req: &mut RequestHeader, client: Option<IpAddr>, https: bool) {
+    if let Some(client) = client {
+        let mut chain = Vec::new();
+        for earlier in req.headers.get_all(&X_FORWARDED_FOR) {
+            chain.extend_from_slice(earlier.as_bytes());
+            chain.extend_from_slice(b", ");
+        }
+        chain.extend_from_slice(client.to_canonical().to_string().as_bytes());
+        // Bytes of header values and an address: a valid value.
+        if let Ok(v) = HeaderValue::from_bytes(&chain) {
+            let _ = req.insert_header(X_FORWARDED_FOR, v);
+        }
+    }
+    let proto = HeaderValue::from_static(if https { "https" } else { "http" });
+    let _ = req.insert_header(X_FORWARDED_PROTO, proto);
 }
 
 /// Connection options that are not left to this module: the ones about the
@@ -170,6 +202,34 @@ mod tests {
             assert_eq!(r.headers[CONNECTION], options);
             assert!(r.headers.contains_key("x-user") && r.headers.contains_key("te"), "{options}");
         }
+    }
+
+    #[test]
+    fn appends_the_client_to_x_forwarded_for_and_sets_the_protocol() {
+        let client = Some("192.0.2.7".parse().unwrap());
+        let mut r = req(&[]);
+        forwarded(&mut r, client, false);
+        assert_eq!(r.headers[X_FORWARDED_FOR], "192.0.2.7");
+        assert_eq!(r.headers[X_FORWARDED_PROTO], "http");
+
+        // What came with the request stays in front, in one value; the
+        // protocol is the listener's, not the client's claim.
+        let mut r = req(&[("x-forwarded-for", "203.0.113.1"), ("x-forwarded-for", "10.0.0.1"), ("x-forwarded-proto", "http")]);
+        forwarded(&mut r, client, true);
+        assert_eq!(r.headers.get_all(X_FORWARDED_FOR).iter().collect::<Vec<_>>(), ["203.0.113.1, 10.0.0.1, 192.0.2.7"]);
+        assert_eq!(r.headers.get_all(X_FORWARDED_PROTO).iter().collect::<Vec<_>>(), ["https"]);
+
+        let mut r = req(&[]);
+        forwarded(&mut r, Some("::ffff:192.0.2.7".parse().unwrap()), false);
+        assert_eq!(r.headers[X_FORWARDED_FOR], "192.0.2.7");
+        let mut r = req(&[]);
+        forwarded(&mut r, Some("2001:db8::1".parse().unwrap()), false);
+        assert_eq!(r.headers[X_FORWARDED_FOR], "2001:db8::1");
+
+        // No address to give (not a TCP client): the header is left as it is.
+        let mut r = req(&[("x-forwarded-for", "203.0.113.1")]);
+        forwarded(&mut r, None, false);
+        assert_eq!(r.headers[X_FORWARDED_FOR], "203.0.113.1");
     }
 
     #[test]
