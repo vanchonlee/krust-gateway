@@ -2,6 +2,7 @@
 //! and the backend see the same request, a client cannot undo what a route
 //! adds, and the backend learns who the client is.
 
+use std::io::Write;
 use std::net::IpAddr;
 
 use http::Uri;
@@ -9,8 +10,8 @@ use http::header::{CONNECTION, HeaderName, HeaderValue};
 use http::uri::PathAndQuery;
 use pingora::http::RequestHeader;
 
-const X_FORWARDED_FOR: HeaderName = HeaderName::from_static("x-forwarded-for");
-const X_FORWARDED_PROTO: HeaderName = HeaderName::from_static("x-forwarded-proto");
+const X_FORWARDED_FOR: &str = "x-forwarded-for";
+const X_FORWARDED_PROTO: &str = "x-forwarded-proto";
 
 /// Prepares a request for routing. `client` is the address the connection
 /// came from and `https` whether the listener terminated TLS.
@@ -30,17 +31,32 @@ pub fn request(req: &mut RequestHeader, client: Option<IpAddr>, https: bool) {
 /// one this proxy vouches for; the ones before it are the client's word.
 /// X-Forwarded-Proto is the listener's protocol, whatever the client sent.
 /// A route's filters run later and can change both.
+///
+/// This runs for every request, and what it allocates shows in the
+/// throughput: the address is written to the stack, and the names are
+/// given as static strings, which Pingora keeps without copying them.
 fn forwarded(req: &mut RequestHeader, client: Option<IpAddr>, https: bool) {
     if let Some(client) = client {
-        let mut chain = Vec::new();
-        for earlier in req.headers.get_all(&X_FORWARDED_FOR) {
-            chain.extend_from_slice(earlier.as_bytes());
-            chain.extend_from_slice(b", ");
-        }
-        chain.extend_from_slice(client.to_canonical().to_string().as_bytes());
+        // Room for the longest IPv6 address.
+        let mut address = [0u8; 45];
+        let mut rest = &mut address[..];
+        let _ = write!(rest, "{}", client.to_canonical());
+        let free = rest.len();
+        let address = &address[..address.len() - free];
         // Bytes of header values and an address: a valid value.
-        if let Ok(v) = HeaderValue::from_bytes(&chain) {
-            let _ = req.insert_header(X_FORWARDED_FOR, v);
+        let chain = if req.headers.contains_key(X_FORWARDED_FOR) {
+            let mut chain = Vec::with_capacity(64);
+            for earlier in req.headers.get_all(X_FORWARDED_FOR) {
+                chain.extend_from_slice(earlier.as_bytes());
+                chain.extend_from_slice(b", ");
+            }
+            chain.extend_from_slice(address);
+            HeaderValue::from_bytes(&chain)
+        } else {
+            HeaderValue::from_bytes(address)
+        };
+        if let Ok(chain) = chain {
+            let _ = req.insert_header(X_FORWARDED_FOR, chain);
         }
     }
     let proto = HeaderValue::from_static(if https { "https" } else { "http" });
