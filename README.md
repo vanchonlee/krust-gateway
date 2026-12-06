@@ -24,6 +24,7 @@
   <a href="#configuration">Configuration</a> ·
   <a href="docs/conformance.md">Conformance</a> ·
   <a href="docs/benchmark.md">Benchmark</a> ·
+  <a href="docs/metrics.md">Metrics</a> ·
   <a href="CHANGELOG.md">Changelog</a> ·
   <a href="CONTRIBUTING.md">Contributing</a>
 </p>
@@ -141,7 +142,7 @@ and `PROXY_IMAGE` make it use given images instead. It only ever uses
 | TLSRoute | By SNI: passthrough, or terminated by the proxy and forwarded as plain TCP (or re-encrypted with a BackendTLSPolicy). |
 | TCPRoute, UDPRoute | Weighted backends; the oldest route on a listener carries its traffic. UDP sessions per client address, ended after 60 s idle. |
 | BackendTLSPolicy | CA bundles or system roots, hostname or subjectAltName checks, conflicts, status. |
-| Proxy | Prometheus metrics, JSON access log, in-flight limit sized from the container's memory. |
+| Proxy | Prometheus metrics ([the list](docs/metrics.md)), JSON access log, in-flight limit sized from the container's memory. |
 | Availability | 2 proxies per Gateway by default, rolled out surge-first, spread over nodes and zones, with a PodDisruptionBudget; a stopping proxy drains instead of refusing connections. Controller replicas with leader election, all serving xDS. |
 | Per-Gateway settings | `GatewayParameters` (`gateway.krust.io`): proxy replicas, resources, placement and Service type; see [Configuration](#per-gateway-gatewayparameters). |
 | Not yet | ExternalAuth (rules using it answer 500), session persistence, GatewayListenerFilters, address routability, ClusterTrustBundle. |
@@ -155,6 +156,7 @@ Per-feature detail and where each piece lives: [docs/conformance.md](docs/confor
 | `api/gw/v1alpha1` | protobuf | Resources sent over xDS. The only contract between the two sides. |
 | `docs/conformance.md` | | Every Gateway API conformance feature and where it is implemented. |
 | `docs/benchmark.md` | | Data plane benchmark: method, results, and what was tuned. |
+| `docs/metrics.md` | | Every Prometheus metric of the proxy, with its labels. |
 | `controller/internal/compile` | Go | Gateway API → resources. Deterministic, no API server calls. |
 | `controller/internal/xds` | Go | Delta xDS server on go-control-plane, one `LinearCache` per Gateway and type. |
 | `controller/internal/xdsauth` | Go | xDS security: CA and server certificate, ServiceAccount token check bound to the node ID. |
