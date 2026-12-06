@@ -58,12 +58,13 @@ pub struct Metrics {
     /// HTTP requests by port and the protocol the client spoke ("HTTP/1.1"
     /// or "HTTP/2"); see [`Metrics::protocols`].
     protocols: Family<Counter>,
-    /// Client connections accepted on HTTP and HTTPS ports, by port. On an
-    /// HTTPS port a connection counts once its TLS handshake is done.
+    /// Client connections accepted on HTTP and HTTPS ports, by port; on an
+    /// HTTPS port before the TLS handshake.
     pub client_connections: Family<Counter>,
     /// Client connections open now, by port.
     pub client_connections_open: Family<Gauge>,
-    /// Connections the proxy closed for a limit, by port and reason.
+    /// Connections the proxy closed, for a limit or a failed TLS
+    /// handshake, by port and reason.
     pub client_connections_closed: Family<Counter>,
     /// Requests served on a client connection, by port and protocol ("none"
     /// when it closed without one), recorded when the connection closes.
@@ -115,13 +116,13 @@ impl Metrics {
             ),
             client_connections: Family::new(
                 "gw_http_connections_total",
-                "Client connections accepted on HTTP and HTTPS ports, after the TLS handshake if there is one.",
+                "Client connections accepted on HTTP and HTTPS ports, before the TLS handshake if there is one.",
                 "counter",
             ),
             client_connections_open: Family::new("gw_http_connections_open", "Client connections open now.", "gauge"),
             client_connections_closed: Family::new(
                 "gw_http_connections_closed_total",
-                "Client connections the proxy closed: no request in time, idle, or evicted to make room.",
+                "Client connections the proxy closed: no request in time, idle, a header without end, evicted to make room, or a failed TLS handshake.",
                 "counter",
             ),
             connection_requests: Family::new(

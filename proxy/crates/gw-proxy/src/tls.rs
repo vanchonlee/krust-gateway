@@ -16,7 +16,7 @@ use pingora::protocols::tls::TlsRef;
 use pingora::tls::error::ErrorStack;
 use pingora::tls::ext;
 use pingora::tls::pkey::{PKey, Private};
-use pingora::tls::ssl::{NameType, SslVerifyMode};
+use pingora::tls::ssl::{AlpnError, NameType, SslAcceptor, SslMethod, SslVerifyMode, select_next_proto};
 use pingora::tls::x509::X509;
 use pingora::tls::x509::store::X509StoreBuilder;
 
@@ -115,6 +115,19 @@ fn choose<'a, T>(certs: &'a [T], names: impl Fn(&T) -> &[String], sni: Option<&s
 fn wildcard_matches(pattern: &str, host: &str) -> bool {
     let Some(suffix) = pattern.strip_prefix("*.") else { return false };
     matches!(host.split_once('.'), Some((label, rest)) if !label.is_empty() && rest == suffix)
+}
+
+/// The TLS settings of an HTTPS port, as Pingora's own listener has them
+/// (`TlsSettings::with_callbacks` and `enable_h2`): Mozilla's intermediate
+/// profile, and HTTP/2 if the client offers it, else HTTP/1.1. The
+/// certificate comes from [`SniCerts`] during the handshake.
+pub fn https_acceptor() -> SslAcceptor {
+    let mut builder = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls()).expect("TLS acceptor");
+    builder.set_alpn_select_callback(|_, offered| {
+        // A client that offers neither goes on without ALPN, and gets HTTP/1.1.
+        select_next_proto(b"\x02h2\x08http/1.1", offered).ok_or(AlpnError::NOACK)
+    });
+    builder.build()
 }
 
 /// Supplies the certificate during the handshake of one HTTPS or TLS port.

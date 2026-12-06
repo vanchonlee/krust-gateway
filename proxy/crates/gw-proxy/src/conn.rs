@@ -3,13 +3,18 @@
 //!
 //! Pingora's proxy hooks see requests, not connections. So the proxy app of
 //! a port is wrapped in [`Counted`]: Pingora calls its `process_new` once per
-//! accepted connection (after the TLS handshake, if there is one) and that
-//! call returns when the connection is done, whether it spoke HTTP/1.1 or
-//! HTTP/2.
+//! accepted connection and that call returns when the connection is done,
+//! whether it spoke HTTP/1.1 or HTTP/2.
+//!
+//! An HTTPS port listens for plain TCP as far as Pingora knows, and the
+//! wrapper does the TLS handshake. Pingora's listener would do it before
+//! `process_new`, out of sight: a connection that takes its time over the
+//! handshake costs as much memory as any other, and would not count.
 //!
 //! The wrapper also decides what a connection to a plain port speaks, see
-//! [`first_bytes`], and how long a connection may stay and how many there
-//! may be, see [`Limits`]: Pingora leaves both to the application.
+//! [`first_bytes`], and how long a connection may stay, how many there may
+//! be and how large a request header may grow, see [`Limits`]: Pingora
+//! leaves all of that to the application.
 //!
 //! A request then has to find its connection. HTTP/1.1 requests are served
 //! by the task that runs `process_new`, so the connection is a task-local
@@ -18,17 +23,27 @@
 //! request on it.
 
 use std::collections::HashMap;
+use std::io;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, LazyLock, RwLock};
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use log::debug;
 use pingora::apps::ServerApp;
+use pingora::listeners::TlsAccept;
 use pingora::protocols::l4::stream::Stream as TcpStream;
-use pingora::protocols::{Digest, Stream};
+use pingora::protocols::tls::server::handshake_with_callback;
+use pingora::protocols::{
+    ALPN, Digest, GetProxyDigest, GetSocketDigest, GetTimingDigest, Peek, Shutdown, SocketDigest, Ssl, Stream,
+    TimingDigest, UniqueID, UniqueIDType,
+};
+use pingora::protocols::raw_connect::ProxyDigest;
 use pingora::server::ShutdownWatch;
-use tokio::io::AsyncReadExt;
+use pingora::tls::ssl::SslAcceptor;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
 use tokio::sync::Notify;
 
 use crate::metrics::{METRICS, labels};
@@ -43,12 +58,12 @@ tokio::task_local! {
 }
 
 /// What client connections are allowed. A connection costs memory whether
-/// it does anything or not (about 64 KiB, most of it Pingora's read
-/// buffer), and Pingora neither closes one that is quiet nor counts them.
+/// it does anything or not (see [`BYTES_PER_CONNECTION`]), and Pingora
+/// neither closes one that is quiet nor counts them.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
-    /// How long a new connection has for the header of its first request.
-    /// Zero for no limit.
+    /// How long a new connection has for the header of its first request,
+    /// its TLS handshake included. Zero for no limit.
     pub first_request: Duration,
     /// How long an HTTP/1.1 connection may be without a request in
     /// progress after its first. Zero for no limit. HTTP/2 connections have
@@ -56,12 +71,22 @@ pub struct Limits {
     pub idle: Duration,
     /// Most connections open at once, over all ports; 0 for no limit.
     pub max: usize,
+    /// How long the header of an HTTP/1.1 request may be, in bytes; 0 for
+    /// Pingora's own limit of 1 MiB. HTTP/2 has its own (64 KiB).
+    pub header_bytes: usize,
 }
 
-/// Memory allowed per connection for the default of [`Limits::max`]: four
-/// times what a quiet one was measured to take (20,000 of them: 1.2 GiB),
-/// because the requests of the in-flight limit need their share too.
-pub const BYTES_PER_CONNECTION: u64 = 256 * 1024;
+/// How much of a request's body may arrive with its header: Pingora reads
+/// from a client 64 KiB at a time (its `BUF_READ_SIZE`).
+const READ_AHEAD: u64 = 64 * 1024;
+
+/// Memory allowed per connection for the default of [`Limits::max`].
+/// Measured in a 1 GiB container with the kernel's socket memory, which
+/// counts too: a quiet connection takes 100 to 140 KiB once the allocator
+/// reuses memory (Pingora's read buffer is 64 KiB of it), and 240 KiB when
+/// it sends a header as long as [`Limits::header_bytes`] allows and never
+/// ends it. The rest is room for the requests of the in-flight limit.
+pub const BYTES_PER_CONNECTION: u64 = 384 * 1024;
 
 /// The default for [`Limits::max`] for a container memory limit; no limit
 /// without one.
@@ -85,6 +110,12 @@ struct Conn {
     active: AtomicU64,
     peak: AtomicU64,
     http2: AtomicBool,
+    /// Bytes read from the client that belong to no request yet: the
+    /// header of the next one, as far as it has come. See [`Metered`].
+    unclaimed: AtomicU64,
+    /// Whether those bytes are counted: not once the connection turns out
+    /// to speak HTTP/2, whose frames between requests are no header.
+    metered: AtomicBool,
     /// When the connection last went from a request in progress to none, or
     /// was accepted: see [`now`].
     quiet_since: AtomicU64,
@@ -101,6 +132,8 @@ impl Conn {
             active: AtomicU64::new(0),
             peak: AtomicU64::new(0),
             http2: AtomicBool::new(false),
+            unclaimed: AtomicU64::new(0),
+            metered: AtomicBool::new(true),
             quiet_since: AtomicU64::new(now()),
             evicted: AtomicBool::new(false),
             evict: Notify::new(),
@@ -112,6 +145,15 @@ impl Conn {
     fn quiet(&self) -> Option<Duration> {
         let since = self.quiet_since.load(Relaxed);
         (self.active.load(Relaxed) == 0).then(|| Duration::from_millis(now().saturating_sub(since)))
+    }
+
+    /// Counts bytes read from the client and returns how many now belong to
+    /// no request; 0 while a request is in progress, whose body they are.
+    fn read(&self, bytes: u64) -> u64 {
+        if self.active.load(Relaxed) > 0 || !self.metered.load(Relaxed) {
+            return 0;
+        }
+        self.unclaimed.fetch_add(bytes, Relaxed) + bytes
     }
 
     /// Resolves when the connection has had no request in progress for
@@ -202,6 +244,8 @@ pub fn request(digest: Option<&Digest>, http2: bool) -> Option<Request> {
     if http2 {
         conn.http2.store(true, Relaxed);
     }
+    // Its header is complete; what is read from here on is its body.
+    conn.unclaimed.store(0, Relaxed);
     let active = conn.active.fetch_add(1, Relaxed) + 1;
     conn.peak.fetch_max(active, Relaxed);
     Some(Request(conn))
@@ -254,6 +298,139 @@ async fn first_bytes(stream: &mut TcpStream, limit: Duration) -> std::io::Result
     Ok(buf[..n] == PREFACE[..])
 }
 
+/// A client's TCP stream that fails once the client has sent more than
+/// `limit` bytes that belong to no request.
+///
+/// Pingora collects a request header in memory until it is complete or
+/// 1 MiB long, and that is a constant: 1,500 connections that each sent
+/// 900 KiB of a header without end filled a 1 GiB container, whose proxy
+/// stopped answering. Pingora only shows the application a header that is
+/// complete, so the bytes are counted where it reads them: every byte that
+/// arrives while the connection has no request in progress is part of the
+/// next request's header, or was read along with it.
+struct Metered {
+    tcp: TcpStream,
+    /// The connection the task is serving, and how many bytes without a
+    /// request it may send; None to count nothing.
+    limit: Option<(Arc<Conn>, u64)>,
+}
+
+impl Metered {
+    /// Counts nothing if `limits` set no limit for headers, or the
+    /// connection is not tracked.
+    fn new(tcp: TcpStream, limits: Limits) -> Self {
+        let conn = CURRENT.try_with(Arc::clone).ok().filter(|_| limits.header_bytes > 0);
+        Self { tcp, limit: conn.map(|c| (c, limits.header_bytes as u64 + READ_AHEAD)) }
+    }
+}
+
+impl AsyncRead for Metered {
+    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+        let before = buf.filled().len();
+        let result = Pin::new(&mut self.tcp).poll_read(cx, buf);
+        if let (Poll::Ready(Ok(())), Some((conn, limit))) = (&result, &self.limit) {
+            let unclaimed = conn.read((buf.filled().len() - before) as u64);
+            if unclaimed > *limit {
+                let port = conn.port;
+                debug!("port {port}: connection closed: {unclaimed} bytes and no end of a request header");
+                METRICS.client_connections_closed.with(&labels(&[("port", &port.to_string()), ("reason", "header")])).inc();
+                return Poll::Ready(Err(io::Error::new(io::ErrorKind::InvalidData, "request header too large")));
+            }
+        }
+        result
+    }
+}
+
+impl AsyncWrite for Metered {
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.tcp).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.tcp).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.tcp).poll_shutdown(cx)
+    }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.tcp).poll_write_vectored(cx, bufs)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.tcp.is_write_vectored()
+    }
+}
+
+// The rest of what Pingora asks of a stream is the TCP stream's own.
+
+impl std::fmt::Debug for Metered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.tcp.fmt(f)
+    }
+}
+
+#[async_trait]
+impl Shutdown for Metered {
+    async fn shutdown(&mut self) {
+        self.tcp.shutdown().await;
+    }
+}
+
+impl UniqueID for Metered {
+    fn id(&self) -> UniqueIDType {
+        self.tcp.id()
+    }
+}
+
+impl Ssl for Metered {}
+
+impl GetTimingDigest for Metered {
+    fn get_timing_digest(&self) -> Vec<Option<TimingDigest>> {
+        self.tcp.get_timing_digest()
+    }
+
+    fn get_read_pending_time(&self) -> Duration {
+        self.tcp.get_read_pending_time()
+    }
+
+    fn get_write_pending_time(&self) -> Duration {
+        self.tcp.get_write_pending_time()
+    }
+}
+
+impl GetProxyDigest for Metered {
+    fn get_proxy_digest(&self) -> Option<Arc<ProxyDigest>> {
+        self.tcp.get_proxy_digest()
+    }
+
+    fn set_proxy_digest(&mut self, digest: ProxyDigest) {
+        self.tcp.set_proxy_digest(digest);
+    }
+}
+
+impl GetSocketDigest for Metered {
+    fn get_socket_digest(&self) -> Option<Arc<SocketDigest>> {
+        self.tcp.get_socket_digest()
+    }
+
+    fn set_socket_digest(&mut self, digest: SocketDigest) {
+        self.tcp.set_socket_digest(digest);
+    }
+}
+
+#[async_trait]
+impl Peek for Metered {
+    async fn try_peek(&mut self, buf: &mut [u8]) -> io::Result<bool> {
+        self.tcp.try_peek(buf).await
+    }
+}
+
 /// An app that counts the connections Pingora hands to it, and keeps them
 /// within [`Limits`].
 pub struct Counted<A> {
@@ -262,23 +439,46 @@ pub struct Counted<A> {
     /// On a plain port: the app for connections that open with the HTTP/2
     /// preface, while `app` gets the others.
     h2c: Option<Arc<A>>,
+    /// On an HTTPS port: what the handshake needs.
+    tls: Option<(SslAcceptor, Box<dyn TlsAccept + Send + Sync>)>,
     limits: Limits,
 }
 
 impl<A: ServerApp + Send + Sync + 'static> Counted<A> {
-    /// For a port where TLS says what a connection speaks.
-    pub fn new(port: u16, app: A, limits: Limits) -> Self {
-        Self { port, app: Arc::new(app), h2c: None, limits }
+    /// For an HTTPS port: the handshake says what a connection speaks.
+    /// The port's listener must be a plain TCP one.
+    pub fn tls(port: u16, app: A, acceptor: SslAcceptor, callbacks: Box<dyn TlsAccept + Send + Sync>, limits: Limits) -> Self {
+        Self { port, app: Arc::new(app), h2c: None, tls: Some((acceptor, callbacks)), limits }
     }
 
     /// For a plain port. `http1` must not look for HTTP/2 itself and `h2c`
     /// must: each gets only connections of its kind.
     pub fn plain(port: u16, http1: A, h2c: A, limits: Limits) -> Self {
-        Self { port, app: Arc::new(http1), h2c: Some(Arc::new(h2c)), limits }
+        Self { port, app: Arc::new(http1), h2c: Some(Arc::new(h2c)), tls: None, limits }
     }
 
-    /// Hands the connection to the app for what it speaks.
+    /// Hands the connection to the app for what it speaks, after the TLS
+    /// handshake on an HTTPS port.
     async fn serve(&self, stream: Stream, shutdown: &ShutdownWatch) -> Option<Stream> {
+        if let Some((acceptor, callbacks)) = &self.tls {
+            let tcp = stream.into_any().downcast::<TcpStream>().ok()?;
+            return match handshake_with_callback(acceptor, Metered::new(*tcp, self.limits), callbacks.as_ref()).await {
+                Ok(tls) => {
+                    if let Ok(conn) = CURRENT.try_with(Arc::clone) {
+                        // The handshake is no header, nor are HTTP/2's frames.
+                        conn.unclaimed.store(0, Relaxed);
+                        conn.metered.store(tls.selected_alpn_proto() != Some(ALPN::H2), Relaxed);
+                    }
+                    self.app.process_new(Box::new(tls), shutdown).await
+                }
+                Err(e) => {
+                    // Scanners and clients that do not trust the certificate.
+                    debug!("port {}: TLS handshake: {e}", self.port);
+                    METRICS.client_connections_closed.with(&labels(&[("port", &self.port.to_string()), ("reason", "handshake")])).inc();
+                    None
+                }
+            };
+        }
         let Some(h2c) = &self.h2c else {
             return self.app.process_new(stream, shutdown).await;
         };
@@ -296,8 +496,10 @@ impl<A: ServerApp + Send + Sync + 'static> Counted<A> {
                 return None;
             }
         };
-        let app = if http2 { h2c } else { &self.app };
-        app.process_new(tcp, shutdown).await
+        if http2 {
+            return h2c.process_new(tcp, shutdown).await;
+        }
+        self.app.process_new(Box::new(Metered::new(*tcp, self.limits)), shutdown).await
     }
 }
 
@@ -452,11 +654,62 @@ mod tests {
         assert!(!out.contains("gw_http2_connection_peak_streams_count{port=\"60003\""), "{out}");
     }
 
-    const NEVER: Limits = Limits { first_request: Duration::ZERO, idle: Duration::ZERO, max: 0 };
+    const NEVER: Limits = Limits { first_request: Duration::ZERO, idle: Duration::ZERO, max: 0, header_bytes: 0 };
 
     /// Whether `conn` overstays `limits` within `within`, and why.
     async fn overstays_within(conn: &Conn, limits: Limits, within: Duration) -> Option<&'static str> {
         tokio::time::timeout(within, conn.overstays(limits)).await.ok()
+    }
+
+    #[test]
+    fn bytes_read_without_a_request_in_progress_are_a_header() {
+        let conn = Arc::new(Conn::new(60013));
+        assert_eq!(conn.read(1000), 1000);
+        assert_eq!(conn.read(500), 1500, "the header goes on");
+
+        // The request's body is not counted, and its header no longer is.
+        let request = CURRENT.sync_scope(conn.clone(), || request(None, false)).expect("tracked");
+        assert_eq!(conn.read(1_000_000), 0);
+        drop(request);
+        assert_eq!(conn.read(200), 200, "the next request's header starts at nothing");
+
+        // HTTP/2 sends frames between requests, and has a limit of its own.
+        conn.metered.store(false, Relaxed);
+        assert_eq!(conn.read(1_000_000), 0);
+    }
+
+    #[tokio::test]
+    async fn a_stream_fails_when_a_header_grows_past_the_limit() {
+        use tokio::io::AsyncWriteExt;
+        let limits = Limits { header_bytes: 1000, ..NEVER };
+        let conn = Arc::new(Conn::new(60014));
+        let (mut client, server) = tokio::net::UnixStream::pair().unwrap();
+        let mut stream = CURRENT.sync_scope(conn.clone(), || Metered::new(server.into(), limits));
+        let mut buf = vec![0; 16 * 1024];
+
+        // Up to the limit and what Pingora may have read ahead, it reads.
+        let allowed = 1000 + READ_AHEAD as usize;
+        client.write_all(&vec![b'a'; allowed]).await.unwrap();
+        let mut read = 0;
+        while read < allowed {
+            read += stream.read(&mut buf).await.expect("within the limit");
+        }
+        client.write_all(b"a").await.unwrap();
+        let err = stream.read(&mut buf).await.expect_err("past the limit");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        let out = METRICS.render();
+        assert!(out.contains("gw_http_connections_closed_total{port=\"60014\",reason=\"header\"} 1\n"), "{out}");
+
+        // A request in progress may send what it likes.
+        let conn = Arc::new(Conn::new(60014));
+        let (mut client, server) = tokio::net::UnixStream::pair().unwrap();
+        let mut stream = CURRENT.sync_scope(conn.clone(), || Metered::new(server.into(), limits));
+        let _request = CURRENT.sync_scope(conn.clone(), || request(None, false)).expect("tracked");
+        tokio::spawn(async move { client.write_all(&vec![b'a'; 4 * allowed]).await });
+        let mut read = 0;
+        while read < 4 * allowed {
+            read += stream.read(&mut buf).await.expect("a body has no limit here");
+        }
     }
 
     #[tokio::test]
@@ -494,7 +747,7 @@ mod tests {
     #[tokio::test]
     async fn an_http2_connection_that_served_a_request_is_left_to_pingora() {
         let ms = Duration::from_millis;
-        let limits = Limits { first_request: ms(40), idle: ms(40), max: 0 };
+        let limits = Limits { first_request: ms(40), idle: ms(40), ..NEVER };
         let d = digest();
         let _closing = track(&d, 60012);
         let key = Arc::as_ptr(d.socket_digest.as_ref().unwrap()) as usize;
@@ -550,8 +803,8 @@ mod tests {
 
     #[test]
     fn the_default_connection_limit_follows_the_memory_limit() {
-        assert_eq!(default_max(Some(1 << 30)), 4096);
-        assert_eq!(default_max(Some(256 << 20)), 1024);
+        assert_eq!(default_max(Some(1 << 30)), 2730);
+        assert_eq!(default_max(Some(384 << 20)), 1024);
         assert_eq!(default_max(Some(1)), 1);
         assert_eq!(default_max(None), 0);
     }

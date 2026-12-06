@@ -1,15 +1,17 @@
 """Clients that misbehave: what the proxy does about them.
 
-    hostile.py <http port> <https port> <metrics port> <header s> <idle s> <send s> <max connections>
+    hostile.py <http port> <https port> <metrics port> <header s> <idle s> <send s> <max connections> <header bytes>
 
-The four numbers are the limits the proxy was started with
-(GW_HEADER_SECONDS, GW_IDLE_SECONDS, GW_SEND_SECONDS, GW_MAX_CONNECTIONS).
+The five numbers are the limits the proxy was started with
+(GW_HEADER_SECONDS, GW_IDLE_SECONDS, GW_SEND_SECONDS, GW_MAX_CONNECTIONS,
+GW_HEADER_BYTES).
 Prints a line per check in the format of run.sh and exits 1 if one failed.
 
 Each check is a client a proxy facing the internet meets: one that connects
 and says nothing, one that sends its header a byte at a time, one that
-never reads the response it asked for, one that opens more connections than
-the proxy has room for, and their HTTP/2 counterparts.
+never reads the response it asked for, one whose header has no end, one
+that opens more connections than the proxy has room for, and their HTTP/2
+counterparts.
 """
 import socket
 import ssl
@@ -22,6 +24,7 @@ import urllib.request
 HTTP, HTTPS, METRICS = (int(a) for a in sys.argv[1:4])
 HEADER, IDLE, SEND = (float(a) for a in sys.argv[4:7])
 MAX = int(sys.argv[7])
+HEADER_BYTES = int(sys.argv[8])
 HOST = b"api.example.com"
 # How late the proxy may be: its timers, and this script's own polling.
 SLACK = 2.5
@@ -115,11 +118,37 @@ def silent():
     expect_closed("a connection that sends nothing is closed", connect(), HEADER)
 
 
-def silent_after_handshake():
+def silent_before_handshake():
+    expect_closed("a TLS connection that never starts its handshake is closed", connect(HTTPS), HEADER)
+
+
+def stalled_handshake():
+    s = connect(HTTPS)
+    started = time.time()
+    # The start of a TLS record that announces a 512-byte ClientHello.
+    s.sendall(b"\x16\x03\x01\x02\x00\x01\x00\x01\xfc\x03\x03")
+
+    def drip():
+        try:
+            while True:
+                time.sleep(0.3)
+                s.sendall(b"\x00")
+        except OSError:
+            pass
+
+    threading.Thread(target=drip, daemon=True).start()
+    expect_closed("a TLS handshake sent a byte at a time does not get more time", s, HEADER, started)
+
+
+def tls():
     ctx = ssl.create_default_context()
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
-    s = ctx.wrap_socket(connect(HTTPS), server_hostname=HOST.decode())
+    return ctx.wrap_socket(connect(HTTPS), server_hostname=HOST.decode())
+
+
+def silent_after_handshake():
+    s = tls()
     expect_closed("a TLS connection that sends nothing after its handshake is closed", s, HEADER)
 
 
@@ -138,6 +167,59 @@ def dripped_header():
 
     threading.Thread(target=drip, daemon=True).start()
     expect_closed("a header sent a byte at a time does not get more time", s, HEADER, started)
+
+
+def status_of(s, head, body=b""):
+    """The status line of the answer to a request with a header of `head`
+    bytes; b"" if the proxy closes the connection instead."""
+    start = b"GET /old/a HTTP/1.1\r\nhost: " + HOST + b"\r\nx-a: "
+    try:
+        s.sendall(start + b"a" * (head - len(start) - 4) + b"\r\n\r\n" + body)
+        s.settimeout(5)
+        return s.recv(65536).split(b"\r\n", 1)[0]
+    except OSError:
+        return b""
+
+
+def large_header():
+    for name, connection in (("HTTP", connect), ("HTTPS", tls)):
+        fits = status_of(connection(), HEADER_BYTES)
+        over = status_of(connection(), HEADER_BYTES + 1)
+        check(f"{name}: a request header up to the limit is served, a longer one answered 431", b" 301" in fits and b" 431" in over, f"at the limit: {fits!r}, a byte over: {over!r}")
+
+    # A body may be any size, also when it arrives together with the header.
+    s = connect()
+    s.sendall(b"POST /v1 HTTP/1.1\r\nhost: " + HOST + b"\r\ncontent-length: 1000000\r\n\r\n" + b"b" * 1000000)
+    s.settimeout(5)
+    try:
+        status = s.recv(65536).split(b"\r\n", 1)[0]
+    except OSError:
+        status = b""
+    # The backend of the test knows no POST; its answer shows the request got there.
+    check("a large request body is not taken for a header", b" 501" in status, f"{status!r}")
+    s.close()
+
+
+def endless_header():
+    """A header that never ends is cut off by its size, well before the time
+    a first request has."""
+    for name, connection in (("HTTP", connect), ("HTTPS", tls)):
+        before = metric("gw_http_connections_closed_total", 'reason="header"')
+        s = connection()
+        started = time.time()
+        sent = 0
+        try:
+            s.sendall(b"GET /old/a HTTP/1.1\r\nhost: " + HOST + b"\r\nx-a: ")
+            while sent < 4 * (HEADER_BYTES + 65536):
+                s.sendall(b"a" * 4096)
+                sent += 4096
+            took = closed_after(s, 1)
+        except OSError:
+            took = 0
+        time.sleep(0.2)
+        counted = metric("gw_http_connections_closed_total", 'reason="header"') - before
+        check(f"{name}: a header without end is cut off by its size", took is not None and time.time() - started < HEADER - 0.5 and counted == 1, f"{'closed' if took is not None else 'still open'} after {sent} bytes and {time.time() - started:.1f}s, {counted:.0f} counted")
+        s.close()
 
 
 def idle_keepalive():
@@ -219,6 +301,22 @@ def more_connections_than_room():
     now = metric("gw_overload_rejected_total", 'kind="connection"') - refused
     check("when every connection is busy a new one is refused, and the busy ones finish", took is not None and answered == MAX and now >= 1, f"newcomer {'closed' if took is not None else 'served'}, {answered}/{MAX} answered, {now:.0f} counted")
     for s in busy + [newcomer]:
+        s.close()
+
+
+def handshakes_count():
+    """A connection counts from the moment it is accepted, not from the end
+    of its TLS handshake."""
+    evicted = metric("gw_http_connections_closed_total", 'reason="evicted"')
+    stalled = [connect(HTTPS) for _ in range(MAX)]
+    time.sleep(1.5)
+    newcomer = connect()
+    status = request(newcomer)
+    time.sleep(0.3)
+    gone = sum(is_closed(s) for s in stalled)
+    now = metric("gw_http_connections_closed_total", 'reason="evicted"') - evicted
+    check("a connection in its TLS handshake counts towards the limit", b" 30" in status and gone == 1 and now == 1, f"newcomer: {status!r}, {gone} closed, {now:.0f} counted")
+    for s in stalled + [newcomer]:
         s.close()
 
 
@@ -339,8 +437,8 @@ def run(*probes):
 
 # Those that only wait run together; those that count requests in flight or
 # fill the connection limit need the proxy to themselves.
-run(silent, silent_after_handshake, dripped_header, idle_keepalive, busy_keepalive, http2_silent)
-for probe in (unread_response, http2_no_window, http2_rapid_reset, http2_continuation_flood, http2_too_many_streams, more_connections_than_room):
+run(silent, silent_before_handshake, stalled_handshake, silent_after_handshake, dripped_header, idle_keepalive, busy_keepalive, http2_silent)
+for probe in (large_header, endless_header, unread_response, http2_no_window, http2_rapid_reset, http2_continuation_flood, http2_too_many_streams, handshakes_count, more_connections_than_room):
     probe()
     time.sleep(0.5)
 sys.exit(1 if failed else 0)
