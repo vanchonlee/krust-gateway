@@ -50,6 +50,9 @@
 //!   `conn`). Default from the container's memory limit; 0 means none.
 //! - `GW_HEADER_SECONDS`: how long a new connection has for the header of
 //!   its first request; default 60, 0 means no limit.
+//! - `GW_HEADER_BYTES`: how long the header of an HTTP/1.1 request may be;
+//!   a longer one is answered 431. Default 65536; 0 means Pingora's limit
+//!   of 1 MiB. HTTP/2 requests have Pingora's limit of 64 KiB.
 //! - `GW_IDLE_SECONDS`: how long a client connection may have no request in
 //!   progress before the proxy closes it; default 3600, 0 means no limit.
 //!   `GW_H2_IDLE_SECONDS` sets it for HTTP/2 connections alone.
@@ -72,6 +75,7 @@ mod tls;
 mod udp;
 mod upstream_tls;
 
+use std::ffi::{c_int, c_long};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -86,7 +90,6 @@ use http::{HeaderName, HeaderValue, Uri};
 use log::{info, warn};
 use pingora::apps::HttpServerOptions;
 use pingora::http::{RequestHeader, ResponseHeader};
-use pingora::listeners::tls::TlsSettings;
 use pingora::protocols::Digest;
 use pingora::proxy::FailToProxy;
 use pingora::{ErrorSource, ErrorType};
@@ -101,6 +104,33 @@ use upstream_tls::{SanVerdict, UpstreamTls, UpstreamTlsStore};
 // with locks; see docs/benchmark.md.
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+/// mimalloc 3's `mi_option_page_reclaim_on_free`, which the crate has no
+/// name for. A test checks that the number still means that option.
+const PAGE_RECLAIM_ON_FREE: c_int = 35;
+
+unsafe extern "C" {
+    fn mi_option_set(option: c_int, value: c_long);
+}
+
+/// Stops memory from piling up with threads that have no use for it. Call
+/// before the worker threads start.
+///
+/// To mimalloc a page of memory belongs to the thread that allocated from it
+/// first, and a full page is left to whoever frees its blocks. By default a
+/// thread that frees a block in a page it once owned takes the page back.
+/// The proxy frees on other threads than it allocates on all the time, so
+/// after every wave of connections more half-empty pages sat with threads
+/// that were not the ones to allocate next: 4,000 connections at a time,
+/// opened and closed sixteen times, grew the proxy from 390 MiB to 1.3 GiB
+/// with nothing left allocated. With the option at -1 such a page stays
+/// with the arena all threads allocate from, and the same test stays at
+/// 400 MiB. `MIMALLOC_PAGE_RECLAIM_ON_FREE` in the environment overrides it.
+fn tune_allocator() {
+    if std::env::var_os("MIMALLOC_PAGE_RECLAIM_ON_FREE").is_none() {
+        unsafe { mi_option_set(PAGE_RECLAIM_ON_FREE, -1) };
+    }
+}
 
 /// Everything the controller sent, as one unit: a request or connection
 /// takes one snapshot and never sees two configurations.
@@ -117,6 +147,8 @@ struct GatewayProxy {
     access_log: bool,
     /// See [`SEND_TIMEOUT`]; None for no limit.
     send_timeout: Option<Duration>,
+    /// See [`HEADER_BYTES`]; 0 for no limit of the proxy's own.
+    header_bytes: usize,
     /// Counters of the port's requests over HTTP/1.1 and HTTP/2.
     protocols: [Arc<metrics::Counter>; 2],
 }
@@ -163,6 +195,12 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(3600);
 /// unless GW_HEADER_SECONDS says otherwise.
 const HEADER_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// How long the header of an HTTP/1.1 request may be, unless
+/// GW_HEADER_BYTES says otherwise: what load balancers and other proxies
+/// commonly allow (Envoy 60 KiB, AWS ALB 64 KiB). Pingora's limit is 1 MiB,
+/// held in memory for every connection that sends as much.
+const HEADER_BYTES: usize = 64 * 1024;
+
 /// How long a client may leave the proxy unable to write more of a
 /// response, unless GW_SEND_SECONDS says otherwise. Pingora waits without
 /// a limit: a client that asks for a large response and does not read it
@@ -205,6 +243,13 @@ impl ProxyHttp for GatewayProxy {
             ctx.method = req.method.to_string();
             ctx.authority = authority(req).to_string();
             ctx.path = req.uri.path().to_string();
+        }
+        let header = session.as_downstream().as_http1().map_or(0, |h| h.get_headers_raw_bytes().len());
+        if self.header_bytes > 0 && header > self.header_bytes {
+            // The body, if there is one, is not worth reading.
+            session.set_keepalive(None);
+            respond(session, Response::status(http::StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE)).await?;
+            return Ok(true);
         }
         let client = session.client_addr().and_then(|a| a.as_inet()).map(|a| a.ip());
         sanitize::request(session.req_header_mut(), client, self.scheme == Scheme::Https);
@@ -624,6 +669,7 @@ fn main() {
         .map(|p| parse_port(p).expect("GW_LISTEN_PORTS must be comma-separated ports, each optionally followed by /https, /tls, /tcp or /udp"))
         .collect();
 
+    tune_allocator();
     let mut server = Server::new(Some(Opt::parse_args())).expect("server config");
     let conf = Arc::get_mut(&mut server.configuration).expect("server config is not shared yet");
     conf.max_retries = MAX_ATTEMPTS;
@@ -654,6 +700,8 @@ fn main() {
             Some(v) => v.parse().expect("GW_MAX_CONNECTIONS must be a number, 0 for no limit"),
             None => conn::default_max(limit::memory_limit()),
         },
+        header_bytes: env("GW_HEADER_BYTES")
+            .map_or(HEADER_BYTES, |v| v.parse().expect("GW_HEADER_BYTES must be a number, 0 for no limit")),
     };
     if access_log {
         access_log::start();
@@ -708,6 +756,7 @@ fn main() {
                 config: config.clone(),
                 access_log,
                 send_timeout: (!send.is_zero()).then_some(send),
+                header_bytes: limits.header_bytes,
                 protocols: METRICS.protocols(port),
             };
             let mut app = http_proxy(&server.configuration, proxy);
@@ -721,18 +770,15 @@ fn main() {
             // HTTP/2 with prior knowledge as well as HTTP/1, for gRPC over
             // plaintext; `Counted` tells them apart by the preface.
             Scheme::Http => conn::Counted::plain(port, app(false), app(true), limits),
-            Scheme::Https => conn::Counted::new(port, app(false), limits),
+            // TLS is `Counted`'s to do, so that its limits hold from the
+            // moment a connection is accepted.
+            Scheme::Https => {
+                let certs = Box::new(SniCerts { port, store: certs.clone() });
+                conn::Counted::tls(port, app(false), tls::https_acceptor(), certs, limits)
+            }
         };
         let mut svc = pingora::services::listening::Service::new(format!("http {port}"), counted);
-        match scheme {
-            Scheme::Http => svc.add_tcp(&addr),
-            Scheme::Https => {
-                let mut settings = TlsSettings::with_callbacks(Box::new(SniCerts { port, store: certs.clone() }))
-                    .expect("TLS settings");
-                settings.enable_h2();
-                svc.add_tls_with_settings(&addr, None, settings);
-            }
-        }
+        svc.add_tcp(&addr);
         server.add_service(svc);
     }
 
@@ -798,6 +844,22 @@ fn parse_port(s: &str) -> Option<(u16, Port)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    unsafe extern "C" {
+        fn mi_option_get(option: c_int) -> c_long;
+    }
+
+    /// The options of mimalloc have numbers, not names. The neighbours of
+    /// the one the proxy sets have defaults no other option has.
+    #[test]
+    fn the_allocator_option_is_the_one_meant() {
+        unsafe {
+            assert_eq!(mi_option_get(PAGE_RECLAIM_ON_FREE - 1), 10000, "generic_collect");
+            assert_eq!(mi_option_get(PAGE_RECLAIM_ON_FREE + 1), 2, "page_full_retain");
+            tune_allocator();
+            assert_eq!(mi_option_get(PAGE_RECLAIM_ON_FREE), -1);
+        }
+    }
 
     #[test]
     fn parses_listen_ports() {

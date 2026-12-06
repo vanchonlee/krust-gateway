@@ -11,12 +11,13 @@ Security:
 - **The proxy limits what a client connection may cost.** Pingora, which
   the proxy is built on, serves Cloudflare behind their own edge; what a
   proxy that faces clients directly has to enforce, it leaves to the
-  application. Until now a connection could stay for good and there could
-  be any number of them, each holding about 64 KiB: 20,000 quiet
-  connections took 1.2 GiB.
-  - A new connection has 60 s for the header of its first request
-    (`GW_HEADER_SECONDS`), however slowly it sends it. Before, every byte
-    gave it another 60 s.
+  application. Until now a connection could stay for good, there could be
+  any number of them, and each could hold a megabyte: 20,000 quiet
+  connections took 1.2 GiB, and 1,500 that each sent 900 KiB of a header
+  without end stalled a proxy with 1 GiB.
+  - A new connection has 60 s for its TLS handshake and the header of its
+    first request together (`GW_HEADER_SECONDS`), however slowly it sends
+    them. Before, every byte of a header gave it another 60 s.
   - A connection without a request in progress is closed after an hour
     (`GW_IDLE_SECONDS`). That was so for HTTP/2 only; **the notes of 0.4.0
     were wrong to say that HTTP/1.1 connections closed after 60 s between
@@ -25,17 +26,48 @@ Security:
     progress (`GW_SEND_SECONDS`), for HTTP/2 a stream the client gives no
     window. Before, such a request kept its backend connection and its
     place under the in-flight limit for as long as the client liked.
-  - Connections to HTTP and HTTPS ports are limited to one per 256 KiB of
-    the container's memory limit (`GW_MAX_CONNECTIONS`; 4,096 with 1 GiB).
+  - **The header of an HTTP/1.1 request may be 64 KiB long**
+    (`GW_HEADER_BYTES`), as that of an HTTP/2 request already could; a
+    longer one is answered 431, and a connection whose header has no end
+    is closed. Before, the limit was Pingora's 1 MiB, in memory for every
+    connection that sent as much. A deployment that needs longer headers
+    has to raise it.
+  - Connections to HTTP and HTTPS ports are limited to one per 384 KiB of
+    the container's memory limit (`GW_MAX_CONNECTIONS`; 2,730 with 1 GiB).
     At the limit a new connection takes the place of one that has no
     request in progress, so quiet connections keep nobody out; only when
-    every connection is busy is the new one refused.
+    every connection is busy, or has only just come, is the new one
+    refused. A connection counts from the moment it is accepted: the proxy
+    does the TLS handshake itself now, where Pingora's listener did it
+    before the application saw the connection.
   `gw_http_connections_closed_total` counts the connections closed for
   these reasons, and `gw_overload_rejected_total{kind="connection"}` the
   refused ones.
 - `test/local/hostile.py` plays the clients these limits are for, and the
   HTTP/2 ones Pingora already handles (streams reset in a row, a header
   that never ends, more streams than allowed), as part of `make e2e-local`.
+
+Fixed:
+
+- **The proxy's memory grew with every wave of connections**, with
+  nothing left allocated: 4,000 connections at a time, opened and closed
+  sixteen times, took it from 390 MiB to 1.3 GiB. The allocator
+  (mimalloc) gave a page that one thread freed back to the thread that
+  had allocated it, and the proxy frees on other threads than it
+  allocates on all the time; the pages piled up with threads that were
+  not the ones to allocate next. They now stay where every thread finds
+  them (`page_reclaim_on_free` off), and the same test stays at 400 MiB.
+  Every earlier release is affected: a build with glibc's allocator,
+  which releases before 0.2.2 used, grew the same way. The memory a peak
+  of connections took is still not given back to the system afterwards;
+  it is reused.
+
+Changed:
+
+- `gw_http_connections_total` and `gw_http_connections_open` count a
+  connection to an HTTPS port when it is accepted, not when its TLS
+  handshake is done. A handshake that fails is in
+  `gw_http_connections_closed_total{reason="handshake"}`.
 
 ## v0.4.0 (2026-12-06)
 

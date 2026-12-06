@@ -27,7 +27,7 @@ openssl s_server -quiet -www -accept 9443 -cert "$tmp/cert.pem" -key "$tmp/key.p
 bin/gw-controller -xds-listen 127.0.0.1:18000 -static "test/local/edge.yaml,$tmp/secret.yaml" 2>/tmp/gw-controller.log & pids+=($!)
 GW_NODE_ID=web/edge GW_XDS_ADDRESS=http://127.0.0.1:18000 GW_LISTEN_PORTS=8080,8443/https,8444/tls,8445/https,8446/tcp,8447/udp RUST_LOG=info \
   GW_DRAIN_SECONDS=2 GW_GRACE_SECONDS=1 GW_H2_IDLE_SECONDS=2 \
-  GW_HEADER_SECONDS=3 GW_IDLE_SECONDS=4 GW_SEND_SECONDS=3 GW_MAX_CONNECTIONS=40 proxy/target/debug/gw-proxy >"$tmp/access.log" 2>/tmp/gw-proxy.log & pids+=($!)
+  GW_HEADER_SECONDS=3 GW_HEADER_BYTES=16384 GW_IDLE_SECONDS=4 GW_SEND_SECONDS=3 GW_MAX_CONNECTIONS=40 proxy/target/debug/gw-proxy >"$tmp/access.log" 2>/tmp/gw-proxy.log & pids+=($!)
 proxy_pid=$!
 
 # Ready once a request goes through to the echo backend.
@@ -176,7 +176,7 @@ check "metrics: failed backend connection (subjectAltNames not on the certificat
 
 # Clients that misbehave, see hostile.py; the limits are the ones the proxy
 # was started with above.
-python3 test/local/hostile.py 8080 8443 9091 3 4 3 40 || fail=1
+python3 test/local/hostile.py 8080 8443 9091 3 4 3 40 16384 || fail=1
 
 # Last: shutting down. After SIGTERM the proxy still takes new connections
 # for GW_DRAIN_SECONDS, then closes its listeners and exits.

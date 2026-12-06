@@ -43,14 +43,14 @@ recorded.
 
 ## Client connections
 
-For HTTP and HTTPS ports. On an HTTPS port a connection counts once its TLS
-handshake is done.
+For HTTP and HTTPS ports. A connection counts from the moment it is
+accepted, on an HTTPS port before its TLS handshake.
 
 | Metric | Type | Labels | Meaning |
 | --- | --- | --- | --- |
 | `gw_http_connections_total` | counter | `port` | Connections accepted. |
 | `gw_http_connections_open` | gauge | `port` | Connections open now. |
-| `gw_http_connections_closed_total` | counter | `port`, `reason` | Connections the proxy closed for a limit: `no_request` (no request header in time after connecting), `idle` (HTTP/1.1, no request in progress for too long) or `evicted` (to make room for a new connection at the connection limit). |
+| `gw_http_connections_closed_total` | counter | `port`, `reason` | Connections the proxy closed, and why: `no_request` (no request header in time after connecting, the TLS handshake included), `idle` (HTTP/1.1, no request in progress for too long), `header` (a request header that grew past the limit without an end), `evicted` (to make room for a new connection at the connection limit) or `handshake` (the TLS handshake failed: scanners, clients that do not trust the certificate, clients that left). |
 | `gw_http_connection_requests` | histogram | `port`, `protocol` | Requests served on a connection; for HTTP/2, its streams. `protocol` is `none` for a connection that closed without a request. |
 | `gw_http2_connection_peak_streams` | histogram | `port` | The most streams an HTTP/2 connection had open at once. |
 
