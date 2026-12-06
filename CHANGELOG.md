@@ -50,9 +50,19 @@ Changed:
   went to the backend exactly as the client wrote them. Only the last
   address in `X-Forwarded-For` is the proxy's own observation. A route's
   RequestHeaderModifier still has the last word on both.
+- **Throughput on small requests is about 8% lower than 0.3.0**: 17,400
+  instead of 18,900 requests/s on 2 CPUs in the benchmark's keep-alive
+  run, whose requests have two headers. That is what `X-Forwarded-For`,
+  `X-Forwarded-Proto` and `X-Request-Id` cost, about 9 µs of CPU for a
+  request; latency below saturation and the runs with 1 MiB bodies are
+  unchanged.
 
 Added:
 
+- **Every request has an `X-Request-Id`.** A request that comes without
+  one gets a random UUID; one that has it keeps it. The backend receives
+  the header and the access log has it as `request_id`, so a line there
+  can be matched with the backend's own log of the request.
 - **Metrics for client connections.** `gw_http_connections_total` and
   `gw_http_connections_open` count the connections to HTTP and HTTPS ports;
   `gw_http_connection_requests` is a histogram of the requests (HTTP/2:

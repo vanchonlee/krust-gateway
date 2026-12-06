@@ -403,6 +403,7 @@ impl ProxyHttp for GatewayProxy {
                 authority: &ctx.authority,
                 path: &ctx.path,
                 proto,
+                request_id: session.req_header().headers.get(sanitize::X_REQUEST_ID).and_then(|id| id.to_str().ok()).unwrap_or(""),
                 status,
                 duration,
                 bytes_sent,
