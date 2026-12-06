@@ -55,86 +55,102 @@ here. 0.2.3 is 0.2.2 with the [buffered access log](#what-was-tuned); it
 was measured as a local build of its source, just before the release.
 0.2.2 is the published images.
 
-| | krust-gateway 0.2.3 | krust-gateway 0.2.2 | Envoy Gateway v1.10.0 |
-|---|---|---|---|
-| **HTTP, keep-alive, max rate** | | | |
-| requests/s | 18,979 | 16,957 | 10,483 |
-| p50 latency | 3.33 ms | 3.71 ms | 6.14 ms |
-| p99 latency | 5.37 ms | 5.92 ms | 9.27 ms |
-| p99.9 latency | 10.95 ms | 12.24 ms | 12.56 ms |
-| proxy CPU per request | 105 µs | 114 µs | 191 µs |
-| **HTTP, keep-alive, 5,000 requests/s** | | | |
-| p50 latency | 0.57 ms | 0.57 ms | 0.62 ms |
-| p99 latency | 1.00 ms | 1.00 ms | 2.96 ms |
-| p99.9 latency | 3.54 ms | 4.68 ms | 12.00 ms |
-| proxy CPU per request | 130 µs | 142 µs | 191 µs |
-| **HTTPS (TLS terminated), keep-alive, max rate** | | | |
-| requests/s | 16,404 | 14,697 | 10,043 |
-| p50 latency | 3.89 ms | 4.20 ms | 6.35 ms |
-| p99 latency | 6.14 ms | 6.83 ms | 8.81 ms |
-| p99.9 latency | 14.96 ms | 13.58 ms | 19.12 ms |
-| proxy CPU per request | 122 µs | 131 µs | 200 µs |
-| **HTTP, new connection per request, max rate** | | | |
-| requests/s | 9,595 | 9,216 | 5,940 |
-| p50 latency | 6.42 ms | 6.54 ms | 10.72 ms |
-| p99 latency | 13.85 ms | 13.87 ms | 24.08 ms |
-| p99.9 latency | 20.84 ms | 27.46 ms | 27.95 ms |
-| proxy CPU per request | 196 µs | 205 µs | 330 µs |
-| **HTTP/2 over TLS, max rate** | | | |
-| requests/s | 14,544 | 13,198 | 8,675 |
-| p50 latency | 4.31 ms | 4.61 ms | 7.29 ms |
-| p99 latency | 9.15 ms | 9.82 ms | 10.95 ms |
-| p99.9 latency | 13.11 ms | 24.35 ms | 15.14 ms |
-| proxy CPU per request | 135 µs | 144 µs | 232 µs |
-| **1 MiB responses, 16 connections** | | | |
-| requests/s | 893 | 897 | 706 |
-| p50 latency | 17.94 ms | 17.92 ms | 22.62 ms |
-| p99 latency | 31.81 ms | 32.19 ms | 30.37 ms |
-| p99.9 latency | 38.43 ms | 46.01 ms | 50.57 ms |
-| proxy CPU per request | 2,234 µs | 2,220 µs | 2,815 µs |
-| **1 MiB requests, 16 connections** | | | |
-| requests/s | 799 | 813 | 700 |
-| p50 latency | 19.58 ms | 20.16 ms | 22.83 ms |
-| p99 latency | 41.15 ms | 37.93 ms | 37.81 ms |
-| p99.9 latency | 73.35 ms | 47.42 ms | 53.42 ms |
-| proxy CPU per request | 2,408 µs | 2,300 µs | 2,811 µs |
-| **gRPC unary, max rate** | | | |
-| requests/s | 9,401 | 8,431 | 7,458 |
-| p50 latency | 6.68 ms | 7.13 ms | 8.41 ms |
-| p99 latency | 13.49 ms | 14.78 ms | 15.14 ms |
-| p99.9 latency | 19.54 ms | 141.95 ms | 25.54 ms |
-| proxy CPU per request | 208 µs | 220 µs | 265 µs |
-| **HTTP, keep-alive, max rate, one of 1,000 routes** | | | |
-| requests/s | 18,484 | 16,481 | 9,995 |
-| p50 latency | 3.43 ms | 3.81 ms | 6.40 ms |
-| p99 latency | 5.63 ms | 5.99 ms | 9.21 ms |
-| p99.9 latency | 8.09 ms | 14.63 ms | 14.79 ms |
-| proxy CPU per request | 108 µs | 117 µs | 200 µs |
-| **Other** | | | |
-| proxy memory after the first six runs | 47 MiB | 43 MiB | 23 MiB |
-| proxy memory over 10 minutes at 5,000 requests/s | 58 → 56 MiB | 47 → 51 MiB | 25 → 26 MiB |
-| proxy memory with 1,000 routes | 90 MiB | 77 MiB | 95 MiB |
-| new HTTPRoute serving, median (max) | 180 ms (210 ms) | 180 ms (220 ms) | 200 ms (260 ms) |
-| the same with 1,000 routes | 290 ms (650 ms) | 290 ms (380 ms) | 490 ms (1,550 ms) |
-| last of 1,000 routes serving, after `kubectl apply` returned | 130 ms | 150 ms | 880 ms |
+0.4.0 was measured the same way on 2026-12-06, as a local build of its
+source just before the release. From this version the proxy adds
+`X-Forwarded-For`, `X-Forwarded-Proto` and `X-Request-Id` to every request,
+as Envoy Gateway does; 0.2.3 and 0.2.2 sent a request on with the headers
+it came with.
+
+| | krust-gateway 0.4.0 | krust-gateway 0.2.3 | krust-gateway 0.2.2 | Envoy Gateway v1.10.0 |
+|---|---|---|---|---|
+| **HTTP, keep-alive, max rate** | | | | |
+| requests/s | 17,463 | 18,979 | 16,957 | 10,483 |
+| p50 latency | 3.65 ms | 3.33 ms | 3.71 ms | 6.14 ms |
+| p99 latency | 5.88 ms | 5.37 ms | 5.92 ms | 9.27 ms |
+| p99.9 latency | 8.49 ms | 10.95 ms | 12.24 ms | 12.56 ms |
+| proxy CPU per request | 114 µs | 105 µs | 114 µs | 191 µs |
+| **HTTP, keep-alive, 5,000 requests/s** | | | | |
+| p50 latency | 0.57 ms | 0.57 ms | 0.57 ms | 0.62 ms |
+| p99 latency | 1.00 ms | 1.00 ms | 1.00 ms | 2.96 ms |
+| p99.9 latency | 10.34 ms | 3.54 ms | 4.68 ms | 12.00 ms |
+| proxy CPU per request | 140 µs | 130 µs | 142 µs | 191 µs |
+| **HTTPS (TLS terminated), keep-alive, max rate** | | | | |
+| requests/s | 15,183 | 16,404 | 14,697 | 10,043 |
+| p50 latency | 4.14 ms | 3.89 ms | 4.20 ms | 6.35 ms |
+| p99 latency | 6.78 ms | 6.14 ms | 6.83 ms | 8.81 ms |
+| p99.9 latency | 13.85 ms | 14.96 ms | 13.58 ms | 19.12 ms |
+| proxy CPU per request | 131 µs | 122 µs | 131 µs | 200 µs |
+| **HTTP, new connection per request, max rate** | | | | |
+| requests/s | 9,544 | 9,595 | 9,216 | 5,940 |
+| p50 latency | 6.55 ms | 6.42 ms | 6.54 ms | 10.72 ms |
+| p99 latency | 12.35 ms | 13.85 ms | 13.87 ms | 24.08 ms |
+| p99.9 latency | 15.93 ms | 20.84 ms | 27.46 ms | 27.95 ms |
+| proxy CPU per request | 206 µs | 196 µs | 205 µs | 330 µs |
+| **HTTP/2 over TLS, max rate** | | | | |
+| requests/s | 13,481 | 14,544 | 13,198 | 8,675 |
+| p50 latency | 4.64 ms | 4.31 ms | 4.61 ms | 7.29 ms |
+| p99 latency | 9.52 ms | 9.15 ms | 9.82 ms | 10.95 ms |
+| p99.9 latency | 16.98 ms | 13.11 ms | 24.35 ms | 15.14 ms |
+| proxy CPU per request | 146 µs | 135 µs | 144 µs | 232 µs |
+| **1 MiB responses, 16 connections** | | | | |
+| requests/s | 882 | 893 | 897 | 706 |
+| p50 latency | 18.34 ms | 17.94 ms | 17.92 ms | 22.62 ms |
+| p99 latency | 31.26 ms | 31.81 ms | 32.19 ms | 30.37 ms |
+| p99.9 latency | 36.94 ms | 38.43 ms | 46.01 ms | 50.57 ms |
+| proxy CPU per request | 2,264 µs | 2,234 µs | 2,220 µs | 2,815 µs |
+| **1 MiB requests, 16 connections** | | | | |
+| requests/s | 824 | 799 | 813 | 700 |
+| p50 latency | 19.83 ms | 19.58 ms | 20.16 ms | 22.83 ms |
+| p99 latency | 37.41 ms | 41.15 ms | 37.93 ms | 37.81 ms |
+| p99.9 latency | 50.94 ms | 73.35 ms | 47.42 ms | 53.42 ms |
+| proxy CPU per request | 2,298 µs | 2,408 µs | 2,300 µs | 2,811 µs |
+| **gRPC unary, max rate** | | | | |
+| requests/s | 8,388 | 9,401 | 8,431 | 7,458 |
+| p50 latency | 7.51 ms | 6.68 ms | 7.13 ms | 8.41 ms |
+| p99 latency | 14.92 ms | 13.49 ms | 14.78 ms | 15.14 ms |
+| p99.9 latency | 26.23 ms | 19.54 ms | 141.95 ms | 25.54 ms |
+| proxy CPU per request | 234 µs | 208 µs | 220 µs | 265 µs |
+| **HTTP, keep-alive, max rate, one of 1,000 routes** | | | | |
+| requests/s | 16,894 | 18,484 | 16,481 | 9,995 |
+| p50 latency | 3.77 ms | 3.43 ms | 3.81 ms | 6.40 ms |
+| p99 latency | 5.94 ms | 5.63 ms | 5.99 ms | 9.21 ms |
+| p99.9 latency | 10.07 ms | 8.09 ms | 14.63 ms | 14.79 ms |
+| proxy CPU per request | 117 µs | 108 µs | 117 µs | 200 µs |
+| **Other** | | | | |
+| proxy memory after the first six runs | 52 MiB | 47 MiB | 43 MiB | 23 MiB |
+| proxy memory over 10 minutes at 5,000 requests/s | 69 → 65 MiB | 58 → 56 MiB | 47 → 51 MiB | 25 → 26 MiB |
+| proxy memory with 1,000 routes | 109 MiB | 90 MiB | 77 MiB | 95 MiB |
+| new HTTPRoute serving, median (max) | 200 ms (240 ms) | 180 ms (210 ms) | 180 ms (220 ms) | 200 ms (260 ms) |
+| the same with 1,000 routes | 330 ms (1,130 ms) | 290 ms (650 ms) | 290 ms (380 ms) | 490 ms (1,550 ms) |
+| last of 1,000 routes serving, after `kubectl apply` returned | 150 ms | 130 ms | 150 ms | 880 ms |
 
 No run had a failed request, and the 10 minute run had none in 3.0 million.
 Directly to the backend, the load generator reached about 101,000
 requests/s with keep-alive, 11,100 with a new connection per request,
 23,400 with HTTP/2 (h2c), 2,400 with 1 MiB responses, 1,300 with 1 MiB
-requests and 25,000 with gRPC, in all three measurements.
+requests and 25,000 with gRPC, in all four measurements.
 
 ## What to make of it
 
 - **Throughput and CPU per request are the solid numbers.** Between the 5
   repetitions of a run the request rate varied by 1 to 11%.
+- **Three headers cost 8% of the throughput of a small request.** 0.4.0
+  forwards 17,500 requests/s where 0.2.3 did 19,000, at 114 µs of CPU for
+  a request instead of 105: the price of `X-Forwarded-For`,
+  `X-Forwarded-Proto` and `X-Request-Id`. The load generator's request has
+  two headers, so the proxy now handles more than twice as many; a
+  request with the 10 to 20 headers a browser sends pays the same 9 µs,
+  which is less of its total. Latency below saturation and the runs with
+  1 MiB bodies did not change.
 - **Read the p99.9 values with care.** The machine also ran another
   Kubernetes cluster during the measurement. The static CPU manager keeps
   the kind cluster's own pods off the measured CPUs, but not the machine's
   other processes, and a scheduling trace showed them taking a measured CPU
   for some milliseconds a few times a minute. At 5,000 requests/s that
   moved one run's p99.9 anywhere between 2 and 100 ms, for the same proxy.
-  The medians above still carry some of it. The one p99.9 that is the
+  The medians above still carry some of it: 0.4.0's 10 ms at 5,000
+  requests/s was 2.1 and 2.6 ms in two shorter measurements of the same
+  code. The one p99.9 that is the
   proxy's own doing is 0.2.2's 142 ms with gRPC; see
   [the access log](#what-was-tuned) below.
 - **Most of a request's CPU is not the proxy's code.** A profile of
@@ -155,11 +171,13 @@ requests and 25,000 with gRPC, in all three measurements.
   requests the proxy's memory moved by a few MiB up or down and did not
   keep growing. With one route krust-gateway uses about twice Envoy's
   memory, which is mimalloc's per-thread caches (see below); with 1,000
-  routes the two are level. Its memory also differs by about 10 MiB
+  routes the two are within 15 MiB of each other. Its memory also differs by about 10 MiB
   between measurements of one build (0.2.2 had 41 to 53 MiB after the
-  first six runs), so the two krust-gateway columns do not differ in
-  memory: a second, shorter measurement of both had them the other way
-  round.
+  first six runs), so 0.2.3 and 0.2.2 do not differ in memory: a second,
+  shorter measurement of both had them the other way round. 0.4.0 was 5
+  to 19 MiB above 0.2.3 here, and 39 to 55 MiB after the first six runs
+  in other measurements of it and of 0.3.0; how much of that is the
+  release's and how much the measurement's is not known.
 - **Some ceilings are close.** The backend and load generator do five
   times the rate of the fastest keep-alive run, so they are not what is
   measured there. With a new connection per request they reach 11,100

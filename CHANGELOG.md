@@ -4,7 +4,7 @@ All notable changes are listed here. The project follows
 [Semantic Versioning](https://semver.org/); before 1.0, minor versions may
 break the contract or flags.
 
-## Unreleased
+## v0.4.0 (2026-12-06)
 
 Security:
 
@@ -50,8 +50,8 @@ Changed:
   went to the backend exactly as the client wrote them. Only the last
   address in `X-Forwarded-For` is the proxy's own observation. A route's
   RequestHeaderModifier still has the last word on both.
-- **Throughput on small requests is about 8% lower than 0.3.0**: 17,400
-  instead of 18,900 requests/s on 2 CPUs in the benchmark's keep-alive
+- **Throughput on small requests is about 8% lower than 0.3.0**: 17,500
+  instead of 19,000 requests/s on 2 CPUs in the benchmark's keep-alive
   run, whose requests have two headers. That is what `X-Forwarded-For`,
   `X-Forwarded-Proto` and `X-Request-Id` cost, about 9 µs of CPU for a
   request; latency below saturation and the runs with 1 MiB bodies are
