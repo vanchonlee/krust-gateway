@@ -2,13 +2,16 @@
 //! `GW_METRICS_PORT`.
 //!
 //! Written here rather than taken from a crate: Pingora 0.9 has no Prometheus
-//! support, and the proxy needs only counters, two gauges and one histogram.
+//! support, and the proxy needs only counters, gauges and histograms.
 //! A series is created the first time its labels are seen. Labels are the
 //! listener port, the route and the backend, which the controller bounds, and
 //! the status code. Series of a deleted route stay until the pod restarts.
+//! docs/metrics.md lists every metric.
 
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
+use std::marker::PhantomData;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, LazyLock, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -21,17 +24,60 @@ use crate::limit;
 
 pub static METRICS: LazyLock<Metrics> = LazyLock::new(Metrics::new);
 
-/// Upper bounds of the latency buckets, in seconds.
-const BUCKETS: [f64; 14] = [0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0];
+/// Buckets per histogram, not counting the one above every bound.
+const BUCKETS: usize = 14;
+
+/// What a histogram measures: the upper bounds of its buckets.
+pub trait Bounds {
+    const BOUNDS: [f64; BUCKETS];
+}
+
+/// Latency, in seconds.
+#[derive(Default)]
+pub struct Seconds;
+impl Bounds for Seconds {
+    const BOUNDS: [f64; BUCKETS] = [0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0];
+}
+
+/// How many of something: requests on a connection, streams open at once.
+#[derive(Default)]
+pub struct Count;
+impl Bounds for Count {
+    const BOUNDS: [f64; BUCKETS] =
+        [1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10000.0, 100000.0];
+}
 
 pub struct Metrics {
     /// HTTP requests answered, by port, route, backend and status code. Code
     /// 0 means no response was sent: the client went away first.
     pub requests: Family<Counter>,
     /// Time from the request header to the end of the response, by port and route.
-    pub duration: Family<Histogram>,
+    pub duration: Family<Histogram<Seconds>>,
     /// Response body bytes sent to clients, by port and route.
     pub response_bytes: Family<Counter>,
+    /// HTTP requests by port and the protocol the client spoke ("HTTP/1.1"
+    /// or "HTTP/2"); see [`Metrics::protocols`].
+    protocols: Family<Counter>,
+    /// Client connections accepted on HTTP and HTTPS ports, by port. On an
+    /// HTTPS port a connection counts once its TLS handshake is done.
+    pub client_connections: Family<Counter>,
+    /// Client connections open now, by port.
+    pub client_connections_open: Family<Gauge>,
+    /// Requests served on a client connection, by port and protocol ("none"
+    /// when it closed without one), recorded when the connection closes.
+    pub connection_requests: Family<Histogram<Count>>,
+    /// Most streams open at once on an HTTP/2 connection, by port, recorded
+    /// when the connection closes.
+    pub http2_peak_streams: Family<Histogram<Count>>,
+    /// Attempts after the first, by port and route.
+    pub retries: Family<Counter>,
+    /// Backend connections taken for a request attempt, by backend and
+    /// whether the connection was reused ("true") or opened for it ("false").
+    upstream_connections: Family<Counter>,
+    /// Attempts that failed before a backend connection was ready (refused,
+    /// timed out, TLS handshake failed, certificate not the one the
+    /// BackendTLSPolicy asks for), by backend.
+    pub upstream_connect_failures: Family<Counter>,
     /// Requests, connections and UDP sessions refused because the in-flight
     /// limit was reached, by port and kind ("http", "tls", "tcp" or "udp").
     pub rejected: Family<Counter>,
@@ -60,6 +106,38 @@ impl Metrics {
                 "histogram",
             ),
             response_bytes: Family::new("gw_http_response_body_bytes_total", "Response body bytes sent to clients.", "counter"),
+            protocols: Family::new(
+                "gw_http_requests_by_protocol_total",
+                "HTTP requests by the protocol the client spoke.",
+                "counter",
+            ),
+            client_connections: Family::new(
+                "gw_http_connections_total",
+                "Client connections accepted on HTTP and HTTPS ports, after the TLS handshake if there is one.",
+                "counter",
+            ),
+            client_connections_open: Family::new("gw_http_connections_open", "Client connections open now.", "gauge"),
+            connection_requests: Family::new(
+                "gw_http_connection_requests",
+                "Requests (HTTP/2: streams) served on a client connection, recorded when it closes.",
+                "histogram",
+            ),
+            http2_peak_streams: Family::new(
+                "gw_http2_connection_peak_streams",
+                "Most streams open at once on an HTTP/2 client connection, recorded when it closes.",
+                "histogram",
+            ),
+            retries: Family::new("gw_http_retries_total", "Attempts after a request's first.", "counter"),
+            upstream_connections: Family::new(
+                "gw_upstream_connections_total",
+                "Backend connections taken for a request attempt: opened for it (reused=\"false\") or reused.",
+                "counter",
+            ),
+            upstream_connect_failures: Family::new(
+                "gw_upstream_connect_failures_total",
+                "Attempts that failed before a backend connection was ready.",
+                "counter",
+            ),
             rejected: Family::new(
                 "gw_overload_rejected_total",
                 "Requests (503), connections (closed) and UDP sessions (dropped) refused at the in-flight limit.",
@@ -77,6 +155,31 @@ impl Metrics {
         }
     }
 
+    /// The request counters of a port's two protocols, HTTP/1.1 first, for
+    /// the port's proxy to keep: they count every request.
+    pub fn protocols(&self, port: u16) -> [Arc<Counter>; 2] {
+        let port = port.to_string();
+        ["HTTP/1.1", "HTTP/2"].map(|p| self.protocols.with(&labels(&[("port", &port), ("protocol", p)])))
+    }
+
+    /// Counts a backend connection taken for an attempt. Called for every
+    /// attempt, so each thread keeps the two counters of a backend at hand
+    /// rather than building the labels and looking them up.
+    pub fn upstream_connection(&self, backend: &str, reused: bool) {
+        thread_local! {
+            static BY_BACKEND: RefCell<HashMap<String, [Arc<Counter>; 2]>> = RefCell::default();
+        }
+        BY_BACKEND.with_borrow_mut(|m| {
+            if let Some(c) = m.get(backend) {
+                return c[usize::from(reused)].inc();
+            }
+            let series = |reused| self.upstream_connections.with(&labels(&[("backend", backend), ("reused", reused)]));
+            let c = [series("false"), series("true")];
+            c[usize::from(reused)].inc();
+            m.insert(backend.to_string(), c);
+        });
+    }
+
     pub fn config_applied(&self) {
         self.config_updates.with(&labels(&[("result", "applied")])).inc();
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
@@ -88,6 +191,14 @@ impl Metrics {
         self.requests.render(&mut out);
         self.duration.render(&mut out);
         self.response_bytes.render(&mut out);
+        self.protocols.render(&mut out);
+        self.client_connections.render(&mut out);
+        self.client_connections_open.render(&mut out);
+        self.connection_requests.render(&mut out);
+        self.http2_peak_streams.render(&mut out);
+        self.retries.render(&mut out);
+        self.upstream_connections.render(&mut out);
+        self.upstream_connect_failures.render(&mut out);
         self.rejected.render(&mut out);
         self.connections.render(&mut out);
         self.mirrors.render(&mut out);
@@ -152,19 +263,46 @@ impl Counter {
     }
 }
 
+/// A value that goes up and down.
 #[derive(Default)]
-pub struct Histogram {
-    /// Observations per bucket, not cumulative; the last is above every bound.
-    buckets: [AtomicU64; BUCKETS.len() + 1],
-    sum_micros: AtomicU64,
+pub struct Gauge(AtomicU64);
+
+impl Gauge {
+    pub fn inc(&self) {
+        self.0.fetch_add(1, Relaxed);
+    }
+    /// Must follow an `inc`.
+    pub fn dec(&self) {
+        self.0.fetch_sub(1, Relaxed);
+    }
 }
 
-impl Histogram {
-    pub fn observe(&self, d: Duration) {
-        let s = d.as_secs_f64();
-        let i = BUCKETS.iter().position(|b| s <= *b).unwrap_or(BUCKETS.len());
+#[derive(Default)]
+pub struct Histogram<B> {
+    /// Observations per bucket, not cumulative; the last is above every bound.
+    buckets: [AtomicU64; BUCKETS + 1],
+    /// Sum of the observations, in millionths.
+    sum_micros: AtomicU64,
+    bounds: PhantomData<B>,
+}
+
+impl<B: Bounds> Histogram<B> {
+    fn add(&self, v: f64, micros: u64) {
+        let i = B::BOUNDS.iter().position(|b| v <= *b).unwrap_or(BUCKETS);
         self.buckets[i].fetch_add(1, Relaxed);
-        self.sum_micros.fetch_add(d.as_micros() as u64, Relaxed);
+        self.sum_micros.fetch_add(micros, Relaxed);
+    }
+}
+
+impl Histogram<Seconds> {
+    pub fn observe(&self, d: Duration) {
+        self.add(d.as_secs_f64(), d.as_micros() as u64);
+    }
+}
+
+impl Histogram<Count> {
+    pub fn observe(&self, n: u64) {
+        self.add(n as f64, n.saturating_mul(1_000_000));
     }
 }
 
@@ -207,13 +345,19 @@ impl Render for Counter {
     }
 }
 
-impl Render for Histogram {
+impl Render for Gauge {
+    fn render(&self, name: &str, labels: &str, out: &mut String) {
+        let _ = writeln!(out, "{name}{{{labels}}} {}", self.0.load(Relaxed));
+    }
+}
+
+impl<B: Bounds> Render for Histogram<B> {
     fn render(&self, name: &str, labels: &str, out: &mut String) {
         let sep = if labels.is_empty() { "" } else { "," };
         let mut total = 0;
         for (i, b) in self.buckets.iter().enumerate() {
             total += b.load(Relaxed);
-            let le = BUCKETS.get(i).map_or("+Inf".to_string(), |b| b.to_string());
+            let le = B::BOUNDS.get(i).map_or("+Inf".to_string(), |b| b.to_string());
             let _ = writeln!(out, "{name}_bucket{{{labels}{sep}le=\"{le}\"}} {total}");
         }
         let sum = self.sum_micros.load(Relaxed) as f64 / 1e6;
@@ -250,7 +394,7 @@ mod tests {
     fn renders_counters_and_cumulative_buckets() {
         let f: Family<Counter> = Family::new("t_total", "Test.", "counter");
         f.with(&labels(&[("port", "80"), ("route", "ns/a\"b")])).add(3);
-        let h: Family<Histogram> = Family::new("t_seconds", "Test.", "histogram");
+        let h: Family<Histogram<Seconds>> = Family::new("t_seconds", "Test.", "histogram");
         let s = h.with(&labels(&[("port", "80")]));
         s.observe(Duration::from_micros(500));
         s.observe(Duration::from_millis(30));
@@ -264,5 +408,28 @@ mod tests {
         assert!(out.contains("t_seconds_bucket{port=\"80\",le=\"30\"} 2\n"), "{out}");
         assert!(out.contains("t_seconds_bucket{port=\"80\",le=\"+Inf\"} 3\n"), "{out}");
         assert!(out.contains("t_seconds_count{port=\"80\"} 3\n"), "{out}");
+    }
+
+    #[test]
+    fn renders_gauges_and_counts() {
+        let g: Family<Gauge> = Family::new("t_open", "Test.", "gauge");
+        let open = g.with(&labels(&[("port", "80")]));
+        open.inc();
+        open.inc();
+        open.dec();
+        let h: Family<Histogram<Count>> = Family::new("t_requests", "Test.", "histogram");
+        let s = h.with(&labels(&[("port", "80")]));
+        for n in [0, 1, 3, 250_000] {
+            s.observe(n);
+        }
+        let mut out = String::new();
+        g.render(&mut out);
+        h.render(&mut out);
+        assert!(out.contains("# TYPE t_open gauge\nt_open{port=\"80\"} 1\n"), "{out}");
+        assert!(out.contains("t_requests_bucket{port=\"80\",le=\"1\"} 2\n"), "{out}");
+        assert!(out.contains("t_requests_bucket{port=\"80\",le=\"5\"} 3\n"), "{out}");
+        assert!(out.contains("t_requests_bucket{port=\"80\",le=\"100000\"} 3\n"), "{out}");
+        assert!(out.contains("t_requests_bucket{port=\"80\",le=\"+Inf\"} 4\n"), "{out}");
+        assert!(out.contains("t_requests_sum{port=\"80\"} 250004\n"), "{out}");
     }
 }

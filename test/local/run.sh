@@ -105,6 +105,41 @@ check "backend tls: subjectAltNames match instead of the hostname" "200" "$(code
 check "backend tls: subjectAltNames not on the certificate: 502, even though the hostname is" "502" "$(code /btls/san-mismatch)"
 check "backend tls: unresolved CA ConfigMap: 500, nothing sent" "500" "$(code /btls/bad-ca)"
 
+# Metrics of what the checks above did.
+metrics=$(curl -s localhost:9091/metrics)
+metric() { grep -E "^$1" <<<"$metrics" | head -1; }
+value() { grep -F "$1 " <<<"$metrics" | awk '{print $2}' | grep . || echo 0; }
+
+# Client connections: three requests on one HTTP/1.1 connection, then four
+# overlapping streams on one HTTP/2 connection, seen as the change in the
+# port's series. A connection is recorded when it closes. The HTTP/1.1
+# requests are ones the proxy answers itself: the echo backend speaks
+# HTTP/1.0, which does not keep the client's connection open.
+h1='gw_http_connection_requests_sum{port="8080",protocol="HTTP/1.1"}'
+h2='gw_http_connection_requests_sum{port="8080",protocol="HTTP/2"}'
+peak='gw_http2_connection_peak_streams_bucket{port="8080",le="1"}'
+before="$(value 'gw_http_connections_total{port="8080"}') $(value "$h1") $(value "$h2") $(value "$peak")"
+u=http://localhost:8080
+curl -s -o /dev/null -H 'host: api.example.com' $u/old/a $u/old/a $u/old/a
+curl -s -o /dev/null --http2-prior-knowledge --parallel -H 'host: api.example.com' \
+  "$u/slow?delay=200" "$u/slow?delay=200" "$u/slow?delay=200" "$u/slow?delay=200"
+sleep 0.3
+metrics=$(curl -s localhost:9091/metrics)
+after="$(value 'gw_http_connections_total{port="8080"}') $(value "$h1") $(value "$h2") $(value "$peak")"
+check "metrics: two client connections, with 3 and 4 requests; the HTTP/2 one had streams open together" "2 3 4 0" \
+  "$(paste -d' ' <(tr ' ' '\n' <<<"$after") <(tr ' ' '\n' <<<"$before") | awk '{printf "%s%d", (NR>1 ? " " : ""), $1-$2}')"
+check "metrics: no client connection left open" '} 0' "$(metric 'gw_http_connections_open\{port="8080"')"
+check "metrics: client connections counted on the HTTPS port" 'gw_http_connections_total{port="8443"} ' \
+  "$(metric 'gw_http_connections_total\{port="8443"')"
+check "metrics: requests by protocol, HTTP/1.1" 'protocol="HTTP/1.1"} ' "$(metric 'gw_http_requests_by_protocol_total\{port="8080",protocol="HTTP/1.1"')"
+check "metrics: requests by protocol, HTTP/2" 'protocol="HTTP/2"} ' "$(metric 'gw_http_requests_by_protocol_total\{port="8080",protocol="HTTP/2"')"
+check "metrics: retries counted (2 + 2 in the retry checks)" '} 4' "$(metric 'gw_http_retries_total\{port="8080",route="web/api"')"
+check "metrics: backend connections opened" 'reused="false"} ' "$(metric 'gw_upstream_connections_total\{backend="web/echo:80",reused="false"')"
+check "metrics: failed backend connection (certificate for another name)" '} 1' \
+  "$(metric 'gw_upstream_connect_failures_total\{backend="web/btls-wrong-name:443"')"
+check "metrics: failed backend connection (subjectAltNames not on the certificate)" '} 1' \
+  "$(metric 'gw_upstream_connect_failures_total\{backend="web/btls-san-mismatch:443"')"
+
 # Last: shutting down. After SIGTERM the proxy still takes new connections
 # for GW_DRAIN_SECONDS, then closes its listeners and exits.
 kill -TERM "$proxy_pid"

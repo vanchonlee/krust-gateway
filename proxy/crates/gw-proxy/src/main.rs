@@ -49,6 +49,7 @@
 //!   once the listeners are closed; default 5 and 15 (see `shutdown`).
 
 mod access_log;
+mod conn;
 mod limit;
 mod metrics;
 mod mirror;
@@ -101,6 +102,8 @@ struct GatewayProxy {
     scheme: Scheme,
     config: Arc<ArcSwap<Snapshot>>,
     access_log: bool,
+    /// Counters of the port's requests over HTTP/1.1 and HTTP/2.
+    protocols: [Arc<metrics::Counter>; 2],
 }
 
 /// Per-request state. The snapshot is taken once at the start, so a request
@@ -127,6 +130,8 @@ struct Ctx {
     tries: u32,
     /// Copies the request body to the request's mirrors, if any.
     mirror: Option<mirror::Tee>,
+    /// The request's place on its client connection, for the metrics.
+    conn: Option<conn::Request>,
 }
 
 /// The error a response filter raises to have Pingora retry the request.
@@ -155,10 +160,12 @@ impl ProxyHttp for GatewayProxy {
             upstream: None,
             tries: 0,
             mirror: None,
+            conn: None,
         }
     }
 
     async fn request_filter(&self, session: &mut Session, ctx: &mut Ctx) -> Result<bool> {
+        ctx.conn = conn::request(session.digest(), session.is_http2());
         if self.access_log {
             let req = session.req_header();
             ctx.method = req.method.to_string();
@@ -252,14 +259,25 @@ impl ProxyHttp for GatewayProxy {
     async fn connected_to_upstream(
         &self,
         _session: &mut Session,
-        _reused: bool,
+        reused: bool,
         peer: &HttpPeer,
         #[cfg(unix)] _fd: std::os::unix::io::RawFd,
         #[cfg(windows)] _sock: std::os::windows::io::RawSocket,
         digest: Option<&Digest>,
-        _ctx: &mut Ctx,
+        ctx: &mut Ctx,
     ) -> Result<()> {
-        check_san(peer, digest)
+        let checked = check_san(peer, digest);
+        if let Some(f) = &ctx.forward {
+            let backend = &f.upstream.backend.name;
+            if checked.is_ok() {
+                METRICS.upstream_connection(backend, reused);
+            } else {
+                // The certificate's names fail the BackendTLSPolicy: the
+                // connection is as useless as one that was never made.
+                METRICS.upstream_connect_failures.with(&labels(&[("backend", backend)])).inc();
+            }
+        }
+        checked
     }
 
     async fn upstream_response_filter(&self, _session: &mut Session, upstream: &mut ResponseHeader, ctx: &mut Ctx) -> Result<()> {
@@ -300,6 +318,9 @@ impl ProxyHttp for GatewayProxy {
     }
 
     fn fail_to_connect(&self, _session: &mut Session, _peer: &HttpPeer, ctx: &mut Ctx, mut e: Box<Error>) -> Box<Error> {
+        if let Some(f) = &ctx.forward {
+            METRICS.upstream_connect_failures.with(&labels(&[("backend", &f.upstream.backend.name)])).inc();
+        }
         let retry = ctx.attempts.as_mut().is_some_and(|a| a.retry_failure(failure(&e), Instant::now()));
         e.set_retry(retry);
         e
@@ -355,6 +376,12 @@ impl ProxyHttp for GatewayProxy {
         let by_route = labels(&[("port", &port), ("route", &route)]);
         METRICS.duration.with(&by_route).observe(duration);
         METRICS.response_bytes.with(&by_route).add(bytes_sent as u64);
+        if ctx.tries > 1 {
+            METRICS.retries.with(&by_route).add(u64::from(ctx.tries - 1));
+        }
+        let http2 = session.as_ref().is_http2();
+        self.protocols[usize::from(http2)].inc();
+        let proto = if http2 { "HTTP/2" } else { "HTTP/1.1" };
         if self.access_log {
             access_log::Entry {
                 port: self.port,
@@ -362,7 +389,7 @@ impl ProxyHttp for GatewayProxy {
                 method: &ctx.method,
                 authority: &ctx.authority,
                 path: &ctx.path,
-                proto: if session.as_ref().is_http2() { "HTTP/2" } else { "HTTP/1.1" },
+                proto,
                 status,
                 duration,
                 bytes_sent,
@@ -626,17 +653,19 @@ fn main() {
                 continue;
             }
         };
-        let proxy = GatewayProxy { port, scheme, config: config.clone(), access_log };
-        let mut svc = http_proxy_service(&server.configuration, proxy);
+        let proxy = GatewayProxy { port, scheme, config: config.clone(), access_log, protocols: METRICS.protocols(port) };
+        let mut app = http_proxy(&server.configuration, proxy);
+        if scheme == Scheme::Http {
+            // HTTP/2 with prior knowledge as well as HTTP/1, for gRPC over
+            // plaintext. Pingora tells them apart by the preface.
+            let mut opts = HttpServerOptions::default();
+            opts.h2c = true;
+            app.server_options = Some(opts);
+        }
+        let name = format!("http {port}");
+        let mut svc = pingora::services::listening::Service::new(name, conn::Counted::new(port, app));
         match scheme {
-            Scheme::Http => {
-                // HTTP/2 with prior knowledge as well as HTTP/1, for gRPC
-                // over plaintext. Pingora tells them apart by the preface.
-                let mut opts = HttpServerOptions::default();
-                opts.h2c = true;
-                svc.app_logic_mut().expect("proxy app").server_options = Some(opts);
-                svc.add_tcp(&addr);
-            }
+            Scheme::Http => svc.add_tcp(&addr),
             Scheme::Https => {
                 let mut settings = TlsSettings::with_callbacks(Box::new(SniCerts { port, store: certs.clone() }))
                     .expect("TLS settings");

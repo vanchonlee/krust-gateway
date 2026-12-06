@@ -4,6 +4,24 @@ All notable changes are listed here. The project follows
 [Semantic Versioning](https://semver.org/); before 1.0, minor versions may
 break the contract or flags.
 
+## Unreleased
+
+Added:
+
+- **Metrics for client connections.** `gw_http_connections_total` and
+  `gw_http_connections_open` count the connections to HTTP and HTTPS ports;
+  `gw_http_connection_requests` is a histogram of the requests (HTTP/2:
+  streams) each connection served, and `gw_http2_connection_peak_streams`
+  of the most streams an HTTP/2 connection had open at once. Both are
+  recorded when a connection closes.
+- **Metrics for backend connections.** `gw_upstream_connections_total`
+  counts the connections taken for an attempt, opened or reused, and
+  `gw_upstream_connect_failures_total` the attempts that got none.
+- `gw_http_requests_by_protocol_total` (HTTP/1.1 or HTTP/2) and
+  `gw_http_retries_total`.
+- [docs/metrics.md](docs/metrics.md) lists every metric with its labels,
+  and a few queries to start from.
+
 ## v0.3.0 (2026-12-06)
 
 Changed:
