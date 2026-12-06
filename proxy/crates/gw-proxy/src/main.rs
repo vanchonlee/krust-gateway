@@ -44,6 +44,9 @@
 //!   uses that port.
 //! - `GW_ACCESS_LOG`: "off" turns off the JSON access log on stdout (see
 //!   `access_log`).
+//! - `GW_H2_IDLE_SECONDS`: how long an HTTP/2 client connection may have no
+//!   request in progress before the proxy closes it; default 3600, 0 means
+//!   no limit.
 //! - `GW_DRAIN_SECONDS`, `GW_GRACE_SECONDS`: after SIGTERM, how long new
 //!   connections are still accepted, then how long requests in flight get
 //!   once the listeners are closed; default 5 and 15 (see `shutdown`).
@@ -53,6 +56,7 @@ mod conn;
 mod limit;
 mod metrics;
 mod mirror;
+mod sanitize;
 mod shutdown;
 mod stream;
 mod tls;
@@ -137,6 +141,13 @@ struct Ctx {
 /// The error a response filter raises to have Pingora retry the request.
 const RETRY_STATUS: ErrorType = ErrorType::Custom("retry on status");
 
+/// How long an HTTP/2 connection may have no request in progress before the
+/// proxy closes it, unless GW_H2_IDLE_SECONDS says otherwise. Without a
+/// limit, the connection of a client that went away without closing it
+/// would stay for good. An HTTP/1.1 connection between requests is closed
+/// after 60 s, Pingora's default.
+const H2_IDLE_TIMEOUT: Duration = Duration::from_secs(3600);
+
 /// Highest number of attempts per request Pingora allows; each rule's own
 /// limit applies below it.
 const MAX_ATTEMPTS: usize = 64;
@@ -172,6 +183,7 @@ impl ProxyHttp for GatewayProxy {
             ctx.authority = authority(req).to_string();
             ctx.path = req.uri.path().to_string();
         }
+        sanitize::request(session.req_header_mut());
         ctx.admitted = limit::try_admit();
         if ctx.admitted.is_none() {
             METRICS.rejected.with(&labels(&[("port", &self.port.to_string()), ("kind", "http")])).inc();
@@ -607,6 +619,7 @@ fn main() {
     };
     limit::set_max(max_in_flight);
     let access_log = env("GW_ACCESS_LOG").is_none_or(|v| v != "off");
+    let h2_idle = shutdown::seconds(env("GW_H2_IDLE_SECONDS"), "GW_H2_IDLE_SECONDS", H2_IDLE_TIMEOUT);
     if access_log {
         access_log::start();
     }
@@ -653,17 +666,22 @@ fn main() {
                 continue;
             }
         };
-        let proxy = GatewayProxy { port, scheme, config: config.clone(), access_log, protocols: METRICS.protocols(port) };
-        let mut app = http_proxy(&server.configuration, proxy);
-        if scheme == Scheme::Http {
-            // HTTP/2 with prior knowledge as well as HTTP/1, for gRPC over
-            // plaintext. Pingora tells them apart by the preface.
+        let app = |h2c: bool| {
+            let proxy = GatewayProxy { port, scheme, config: config.clone(), access_log, protocols: METRICS.protocols(port) };
+            let mut app = http_proxy(&server.configuration, proxy);
             let mut opts = HttpServerOptions::default();
-            opts.h2c = true;
+            opts.h2c = h2c;
+            opts.h2_idle_timeout = (!h2_idle.is_zero()).then_some(h2_idle);
             app.server_options = Some(opts);
-        }
-        let name = format!("http {port}");
-        let mut svc = pingora::services::listening::Service::new(name, conn::Counted::new(port, app));
+            app
+        };
+        let counted = match scheme {
+            // HTTP/2 with prior knowledge as well as HTTP/1, for gRPC over
+            // plaintext; `Counted` tells them apart by the preface.
+            Scheme::Http => conn::Counted::plain(port, app(false), app(true)),
+            Scheme::Https => conn::Counted::new(port, app(false)),
+        };
+        let mut svc = pingora::services::listening::Service::new(format!("http {port}"), counted);
         match scheme {
             Scheme::Http => svc.add_tcp(&addr),
             Scheme::Https => {

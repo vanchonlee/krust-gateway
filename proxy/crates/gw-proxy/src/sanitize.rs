@@ -1,0 +1,209 @@
+//! What the proxy does to a request before it is routed, so that routing
+//! and the backend see the same request, and a client cannot undo what a
+//! route adds.
+
+use http::Uri;
+use http::header::{CONNECTION, HeaderName, HeaderValue};
+use http::uri::PathAndQuery;
+use pingora::http::RequestHeader;
+
+/// Prepares a request for routing.
+pub fn request(req: &mut RequestHeader) {
+    drop_nominated_headers(req);
+    if let Some(uri) = normalized(&req.uri) {
+        req.set_uri(uri);
+    }
+}
+
+/// Connection options that are not left to this module: the ones about the
+/// connection itself, the hop-by-hop headers Pingora removes on its own
+/// when it writes the upstream request, and Host, which like the
+/// X-Forwarded-* headers it refuses to see nominated (it answers 400).
+const LEFT_TO_PINGORA: [&str; 12] = [
+    "close",
+    "keep-alive",
+    "upgrade",
+    "connection",
+    "proxy-connection",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "http2-settings",
+    "host",
+];
+
+/// Removes the headers the request's Connection header names, and their
+/// names from it.
+///
+/// A client may name any header there to have it end at the proxy. Pingora
+/// honours that, but only when it writes the upstream request, after the
+/// route's filters ran: `Connection: x-user` would then also remove an
+/// `x-user` header a filter had just set. Removing the client's headers
+/// first leaves the filters' alone.
+fn drop_nominated_headers(req: &mut RequestHeader) {
+    if !req.headers.contains_key(CONNECTION) {
+        return;
+    }
+    let mut kept = Vec::new();
+    let mut dropped = Vec::new();
+    for value in req.headers.get_all(CONNECTION) {
+        for option in value.as_bytes().split(|b| *b == b',').map(|o| o.trim_ascii()).filter(|o| !o.is_empty()) {
+            match HeaderName::from_bytes(option) {
+                Ok(name) if !LEFT_TO_PINGORA.contains(&name.as_str()) && !name.as_str().starts_with("x-forwarded-") => {
+                    dropped.push(name);
+                }
+                // Also what is no header name: Pingora rejects it.
+                _ => kept.push(option.to_vec()),
+            }
+        }
+    }
+    if dropped.is_empty() {
+        return;
+    }
+    for name in &dropped {
+        req.remove_header(name);
+    }
+    match HeaderValue::from_bytes(&kept.join(&b", "[..])) {
+        Ok(v) if !kept.is_empty() => {
+            let _ = req.insert_header(CONNECTION, v);
+        }
+        _ => {
+            req.remove_header(&CONNECTION);
+        }
+    }
+}
+
+/// The URI with `.` and `..` segments resolved in its path, None when there
+/// are none.
+///
+/// Routes match on the path as it is written, and backends usually resolve
+/// dot segments: without this, `/public/../admin` would match a rule for
+/// `/public` and reach the backend's `/admin`. `%2e` counts as a dot, as it
+/// does for backends that decode before they resolve. Empty segments and
+/// encoded slashes are left alone.
+fn normalized(uri: &Uri) -> Option<Uri> {
+    let path = normalized_path(uri.path())?;
+    let path_and_query = match uri.query() {
+        Some(q) => format!("{path}?{q}"),
+        None => path,
+    };
+    let mut parts = uri.clone().into_parts();
+    parts.path_and_query = Some(PathAndQuery::try_from(path_and_query).ok()?);
+    Uri::from_parts(parts).ok()
+}
+
+/// 1 for a `.` segment, 2 for `..`, with any dot written as `%2e`.
+fn dots(segment: &str) -> Option<usize> {
+    let mut rest = segment.as_bytes();
+    let mut n = 0;
+    while !rest.is_empty() {
+        rest = match rest {
+            [b'.', rest @ ..] => rest,
+            [b'%', b'2', b'e' | b'E', rest @ ..] => rest,
+            _ => return None,
+        };
+        n += 1;
+    }
+    (1..=2).contains(&n).then_some(n)
+}
+
+fn normalized_path(path: &str) -> Option<String> {
+    let segments = path.strip_prefix('/')?.split('/');
+    if !segments.clone().any(|s| dots(s).is_some()) {
+        return None;
+    }
+    let mut out = Vec::new();
+    let mut directory = false;
+    for s in segments {
+        // A dot segment at the end names a directory: "/a/b/.." is "/a/".
+        directory = match dots(s) {
+            Some(1) => true,
+            Some(_) => {
+                out.pop();
+                true
+            }
+            None => {
+                out.push(s);
+                false
+            }
+        };
+    }
+    if directory {
+        out.push("");
+    }
+    Some(format!("/{}", out.join("/")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn req(headers: &[(&'static str, &str)]) -> RequestHeader {
+        let mut r = RequestHeader::build("GET", b"/", None).unwrap();
+        for (n, v) in headers {
+            r.append_header(*n, *v).unwrap();
+        }
+        r
+    }
+
+    #[test]
+    fn removes_the_headers_the_client_nominates() {
+        let mut r = req(&[("connection", "close, X-User"), ("connection", "x-trace"), ("x-user", "eve"), ("x-trace", "1"), ("x-other", "1")]);
+        drop_nominated_headers(&mut r);
+        assert_eq!(r.headers[CONNECTION], "close");
+        assert!(!r.headers.contains_key("x-user") && !r.headers.contains_key("x-trace"));
+        assert!(r.headers.contains_key("x-other"));
+
+        // Nothing left to say about the connection.
+        let mut r = req(&[("connection", "x-user"), ("x-user", "eve")]);
+        drop_nominated_headers(&mut r);
+        assert!(!r.headers.contains_key(CONNECTION) && !r.headers.contains_key("x-user"));
+    }
+
+    #[test]
+    fn leaves_to_pingora_what_it_handles_or_refuses() {
+        for options in ["keep-alive", "Upgrade", "TE, close", "host", "X-Forwarded-For", "x-forwarded-proto", "\"x-user\""] {
+            let mut r = req(&[("connection", options), ("x-user", "eve"), ("te", "trailers")]);
+            drop_nominated_headers(&mut r);
+            assert_eq!(r.headers[CONNECTION], options);
+            assert!(r.headers.contains_key("x-user") && r.headers.contains_key("te"), "{options}");
+        }
+    }
+
+    #[test]
+    fn resolves_dot_segments() {
+        for (path, want) in [
+            ("/a/b/../c", "/a/c"),
+            ("/a/./b", "/a/b"),
+            ("/public/../admin", "/admin"),
+            ("/v1/../../etc/passwd", "/etc/passwd"),
+            ("/..", "/"),
+            ("/a/..", "/"),
+            ("/a/b/..", "/a/"),
+            ("/a/b/.", "/a/b/"),
+            ("/a//../b", "/a/b"),
+            ("/a/%2e%2E/b", "/b"),
+            ("/a/.%2e/b", "/b"),
+            ("/a/%2e/b", "/a/b"),
+        ] {
+            assert_eq!(normalized_path(path).as_deref(), Some(want), "{path}");
+        }
+    }
+
+    #[test]
+    fn leaves_other_paths_alone() {
+        for path in ["/", "/a/b", "/a//b", "/a/...", "/a/.b", "/a/b..", "/a/%2f../b", "/a/%2e%2e%2e", "*", ""] {
+            assert_eq!(normalized_path(path), None, "{path}");
+        }
+    }
+
+    #[test]
+    fn keeps_the_query_and_the_authority() {
+        let uri = |s: &str| normalized(&s.parse().unwrap()).map(|u| u.to_string());
+        assert_eq!(uri("/a/../b?x=../y").as_deref(), Some("/b?x=../y"));
+        assert_eq!(uri("http://example.com/a/../b?x=1").as_deref(), Some("http://example.com/b?x=1"));
+        assert_eq!(uri("/a/b?x=../y"), None);
+    }
+}

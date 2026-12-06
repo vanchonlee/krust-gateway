@@ -6,6 +6,41 @@ break the contract or flags.
 
 ## Unreleased
 
+Security:
+
+- **The controller is built with Go 1.27.4** (was 1.27.0), which fixes 15
+  advisories in the standard library, among them certificate validation
+  (CVE-2026-111943) and HTTP/2 denial of service. `golang.org/x/net` is
+  0.62.0 (CVE-2026-78661, CVE-2026-97045).
+- **Both images are on distroless Debian 13.** The proxy image was Debian
+  12 slim: a scan found 1 critical and 22 high advisories in packages the
+  proxy never used. It now holds the binary, the C and C++ runtime and the
+  system roots, has no known high or critical advisory, and is 41 MB
+  instead of 89. It has no shell: use an ephemeral debug container to look
+  into a proxy pod.
+- **Proxy pods meet the "restricted" Pod Security Standard**: read-only
+  root filesystem and the runtime's default seccomp profile, on top of
+  non-root, no privilege escalation and no capabilities.
+- **`.` and `..` path segments are resolved before a request is routed**,
+  also written as `%2e`, and the backend gets the resolved path. Before,
+  `/public/../admin` matched a rule for `/public` and reached the backend
+  as written, where it usually means `/admin`.
+- **A client can no longer remove a header a route sets.** Naming a header
+  in `Connection` removed it after the route's filters had run, so
+  `Connection: x-user` took away an `x-user` the route had set. The
+  client's own headers named there are now removed before routing.
+- **A connection to an HTTP port that sends nothing is closed after 60 s.**
+  It used to stay open for good, and a request shorter than 24 bytes, such
+  as `GET / HTTP/1.0` without headers, was never answered: Pingora waits
+  that long for the HTTP/2 preface. The proxy now tells HTTP/2 from
+  HTTP/1 itself.
+- **An HTTP/2 connection without a request in progress is closed after an
+  hour**, so the connection of a client that vanished does not stay
+  forever. HTTP/1.1 connections already close after 60 s between requests.
+  `GW_H2_IDLE_SECONDS` on the proxy changes the hour; 0 means no limit.
+- A `vulnerabilities` workflow scans the Go and Rust dependencies on every
+  change to them, and the latest release's images every week.
+
 Added:
 
 - **Metrics for client connections.** `gw_http_connections_total` and

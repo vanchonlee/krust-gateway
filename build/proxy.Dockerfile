@@ -19,10 +19,10 @@ RUN --mount=type=cache,target=/src/proxy/target,id=gw-proxy-target-${TARGETPLATF
     cd proxy && cargo build --release --offline --locked -p gw-proxy \
     && cp target/release/gw-proxy /gw-proxy
 
-FROM debian:bookworm-slim
-# System roots, for BackendTLSPolicy wellKnownCACertificates: System. Taken
-# from the build image, so this stage needs no network either.
-COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+# The C and C++ runtime the binary links to (BoringSSL is C++), the system
+# roots for BackendTLSPolicy wellKnownCACertificates: System, and nothing
+# else: no shell and no package manager.
+FROM gcr.io/distroless/cc-debian13:nonroot
 COPY --from=build /gw-proxy /usr/local/bin/gw-proxy
 USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/gw-proxy"]

@@ -189,8 +189,11 @@ func (r *Reconciler) provision(ctx context.Context, gw *gwv1.Gateway, listeners 
 				LabelSelector: &metav1.LabelSelector{MatchLabels: selector},
 			})
 		}
+		// With the container's settings below, what the "restricted" Pod
+		// Security Standard asks for.
 		spec.SecurityContext = &corev1.PodSecurityContext{
-			RunAsNonRoot: ptr(true),
+			RunAsNonRoot:   ptr(true),
+			SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
 			// Lets the non-root proxy bind listener ports below 1024.
 			Sysctls: []corev1.Sysctl{{Name: "net.ipv4.ip_unprivileged_port_start", Value: "0"}},
 		}
@@ -216,8 +219,11 @@ func (r *Reconciler) provision(ctx context.Context, gw *gwv1.Gateway, listeners 
 			},
 			ReadinessProbe: probe,
 			Resources:      settings.resources,
+			// The proxy writes no file: its configuration and certificates
+			// arrive over xDS and stay in memory.
 			SecurityContext: &corev1.SecurityContext{
 				AllowPrivilegeEscalation: ptr(false),
+				ReadOnlyRootFilesystem:   ptr(true),
 				Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
 			},
 		}
