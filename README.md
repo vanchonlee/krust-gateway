@@ -142,7 +142,7 @@ and `PROXY_IMAGE` make it use given images instead. It only ever uses
 | TLSRoute | By SNI: passthrough, or terminated by the proxy and forwarded as plain TCP (or re-encrypted with a BackendTLSPolicy). |
 | TCPRoute, UDPRoute | Weighted backends; the oldest route on a listener carries its traffic. UDP sessions per client address, ended after 60 s idle. |
 | BackendTLSPolicy | CA bundles or system roots, hostname or subjectAltName checks, conflicts, status. |
-| Proxy | Prometheus metrics ([the list](docs/metrics.md)), JSON access log, in-flight limit sized from the container's memory. |
+| Proxy | Prometheus metrics ([the list](docs/metrics.md)), JSON access log, an `X-Request-Id` on every request (in the access log as `request_id`), in-flight limit sized from the container's memory. |
 | Availability | 2 proxies per Gateway by default, rolled out surge-first, spread over nodes and zones, with a PodDisruptionBudget; a stopping proxy drains instead of refusing connections. Controller replicas with leader election, all serving xDS. |
 | Per-Gateway settings | `GatewayParameters` (`gateway.krust.io`): proxy replicas, resources, placement and Service type; see [Configuration](#per-gateway-gatewayparameters). |
 | Not yet | ExternalAuth (rules using it answer 500), session persistence, GatewayListenerFilters, address routability, ClusterTrustBundle. |

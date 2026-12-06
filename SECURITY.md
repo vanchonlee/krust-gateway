@@ -27,7 +27,9 @@ The project is pre-1.0: fixes go to the latest release only.
   `Transfer-Encoding` are refused; headers a client names in `Connection`
   are removed before a route's filters run; the client's address is added
   to `X-Forwarded-For` and `X-Forwarded-Proto` is set, so a client cannot
-  pass for another address or for HTTPS. Connections that send no
+  pass for another address or for HTTPS. An `X-Request-Id` that comes
+  with a request is kept as it is: treat it as a label for finding the
+  request in logs, never as proof of anything. Connections that send no
   request are closed after 60 s, idle HTTP/2 connections after an hour.
 - Pods: controller and proxies run as non-root with a read-only root
   filesystem, no capabilities and the default seccomp profile, in

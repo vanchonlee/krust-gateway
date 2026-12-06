@@ -1,7 +1,11 @@
 //! What the proxy does to a request before it is routed, so that routing
 //! and the backend see the same request, a client cannot undo what a route
-//! adds, and the backend learns who the client is.
+//! adds, the backend learns who the client is, and the request has an id to
+//! find it by in the logs of both.
 
+use std::cell::RefCell;
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hasher};
 use std::io::Write;
 use std::net::IpAddr;
 
@@ -12,6 +16,7 @@ use pingora::http::RequestHeader;
 
 const X_FORWARDED_FOR: &str = "x-forwarded-for";
 const X_FORWARDED_PROTO: &str = "x-forwarded-proto";
+pub const X_REQUEST_ID: &str = "x-request-id";
 
 /// Prepares a request for routing. `client` is the address the connection
 /// came from and `https` whether the listener terminated TLS.
@@ -21,6 +26,49 @@ pub fn request(req: &mut RequestHeader, client: Option<IpAddr>, https: bool) {
         req.set_uri(uri);
     }
     forwarded(req, client, https);
+    request_id(req);
+}
+
+thread_local! {
+    /// Where request ids come from: a generator per thread, seeded with
+    /// what the system gives the standard library for its hash maps, so
+    /// that two proxies, or two threads of one, do not make the same ids.
+    static IDS: RefCell<fastrand::Rng> = RefCell::new(fastrand::Rng::with_seed(RandomState::new().build_hasher().finish()));
+}
+
+/// Gives the request an X-Request-Id unless it came with one.
+///
+/// The id goes to the backend and into the access log, which is how a line
+/// there is matched with the backend's own log. One that came with the
+/// request is kept: whoever sent it, a load balancer or the client, has
+/// logged it as well. An id is a label, not a credential, and nothing in
+/// the proxy depends on its being unique.
+fn request_id(req: &mut RequestHeader) {
+    if req.headers.get(X_REQUEST_ID).is_some_and(|id| !id.is_empty()) {
+        return;
+    }
+    let id = uuid(IDS.with_borrow_mut(|ids| ids.u128(..)));
+    // Hex digits and hyphens: a valid value.
+    if let Ok(id) = HeaderValue::from_bytes(&id) {
+        let _ = req.insert_header(X_REQUEST_ID, id);
+    }
+}
+
+/// A version 4 (random) UUID in its usual form, from 128 random bits.
+fn uuid(random: u128) -> [u8; 36] {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    // The 13th digit is the version, the top two bits of the 17th the variant.
+    let n = (random & !(0xf << 76) | 0x4 << 76) & !(0x3 << 62) | 0x2 << 62;
+    let mut out = [b'-'; 36];
+    let mut at = 0;
+    for digit in 0..32 {
+        if matches!(digit, 8 | 12 | 16 | 20) {
+            at += 1;
+        }
+        out[at] = HEX[(n >> (124 - 4 * digit) & 0xf) as usize];
+        at += 1;
+    }
+    out
 }
 
 /// Tells the backend where the request came from.
@@ -246,6 +294,41 @@ mod tests {
         let mut r = req(&[("x-forwarded-for", "203.0.113.1")]);
         forwarded(&mut r, None, false);
         assert_eq!(r.headers[X_FORWARDED_FOR], "203.0.113.1");
+    }
+
+    #[test]
+    fn gives_a_request_an_id_unless_it_has_one() {
+        let mut r = req(&[]);
+        request_id(&mut r);
+        let id = r.headers[X_REQUEST_ID].to_str().unwrap().to_string();
+        assert_eq!(id.len(), 36);
+        for (i, c) in id.chars().enumerate() {
+            match i {
+                8 | 13 | 18 | 23 => assert_eq!(c, '-', "{id}"),
+                14 => assert_eq!(c, '4', "{id}"),
+                19 => assert!("89ab".contains(c), "{id}"),
+                _ => assert!(c.is_ascii_digit() || ('a'..='f').contains(&c), "{id}"),
+            }
+        }
+        let mut other = req(&[]);
+        request_id(&mut other);
+        assert_ne!(other.headers[X_REQUEST_ID], id);
+
+        let mut r = req(&[("x-request-id", "from-the-client")]);
+        request_id(&mut r);
+        assert_eq!(r.headers.get_all(X_REQUEST_ID).iter().collect::<Vec<_>>(), ["from-the-client"]);
+
+        // An empty one is none.
+        let mut r = req(&[("x-request-id", "")]);
+        request_id(&mut r);
+        assert_eq!(r.headers[X_REQUEST_ID].len(), 36);
+    }
+
+    #[test]
+    fn formats_random_bits_as_a_uuid() {
+        assert_eq!(&uuid(0), b"00000000-0000-4000-8000-000000000000");
+        assert_eq!(&uuid(u128::MAX), b"ffffffff-ffff-4fff-bfff-ffffffffffff");
+        assert_eq!(&uuid(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef), b"01234567-89ab-4def-8123-456789abcdef");
     }
 
     #[test]

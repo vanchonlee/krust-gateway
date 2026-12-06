@@ -68,6 +68,10 @@ check "x-forwarded-proto: the listener's protocol, not the client's claim" "x-fo
   "$(curl -s -H 'host: api.example.com' -H 'X-Forwarded-Proto: https' localhost:8080/v1 | tr 'A-Z' 'a-z' | grep x-forwarded-proto)"
 check "x-forwarded-proto: https on an HTTPS listener" "x-forwarded-proto: https" \
   "$(curl -s --cacert "$tmp/cert.pem" --resolve api.example.com:8443:127.0.0.1 https://api.example.com:8443/v1/users | tr 'A-Z' 'a-z')"
+check "x-request-id: given to a request that has none" "id: 8-4-4-4-12" \
+  "$(curl -s -H 'host: api.example.com' localhost:8080/v1 | tr 'A-Z' 'a-z' | sed -n -E 's/^x-request-id: [0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\r?$/id: 8-4-4-4-12/p')"
+check "x-request-id: the one the request came with is kept" "x-request-id: from-the-client" \
+  "$(curl -s -H 'host: api.example.com' -H 'X-Request-Id: from-the-client' localhost:8080/v1 | tr 'A-Z' 'a-z' | grep x-request-id)"
 check "a request shorter than the HTTP/2 preface is answered" "404" \
   "$(exec 3<>/dev/tcp/127.0.0.1/8080; printf 'GET / HTTP/1.0\r\n\r\n' >&3; timeout 5 head -1 <&3)"
 code() { curl -s -o /dev/null -w '%{http_code}' -H 'host: api.example.com' "localhost:8080$1"; }
@@ -179,8 +183,10 @@ check "shutdown: listeners closed and the proxy exited after drain and grace" "e
   "$(kill -0 "$proxy_pid" 2>/dev/null && echo running || echo exited) $(code /v1/users)"
 # The access log is the proxy's stdout: one JSON object per request, the
 # last one for the request served during the drain.
-check "access log: written up to the last request" "last: GET /v1/users 200" \
+check "access log: written up to the last request, with its id" "last: GET /v1/users 200 from-the-client 36" \
   "$(python3 -c 'import json, sys
 lines = [json.loads(line) for line in open(sys.argv[1])]
-print(len(lines), "lines, last:", lines[-1]["method"], lines[-1]["path"], lines[-1]["status"])' "$tmp/access.log" 2>&1)"
+ids = [line.get("request_id", "") for line in lines]
+print(len(lines), "lines, last:", lines[-1]["method"], lines[-1]["path"], lines[-1]["status"],
+      "from-the-client" if "from-the-client" in ids else "id-not-logged", len(ids[-1]))' "$tmp/access.log" 2>&1)"
 exit $fail

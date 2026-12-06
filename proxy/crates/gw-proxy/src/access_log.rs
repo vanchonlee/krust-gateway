@@ -113,6 +113,8 @@ pub struct Entry<'a> {
     pub authority: &'a str,
     pub path: &'a str,
     pub proto: &'a str,
+    /// The request's X-Request-Id as the backend got it.
+    pub request_id: &'a str,
     pub status: u16,
     pub duration: Duration,
     pub bytes_sent: usize,
@@ -134,6 +136,7 @@ impl Entry<'_> {
         field(&mut s, "authority", self.authority);
         field(&mut s, "path", self.path);
         field(&mut s, "proto", self.proto);
+        field(&mut s, "request_id", self.request_id);
         let _ = write!(s, ",\"status\":{}", self.status);
         let _ = write!(s, ",\"duration_ms\":{:.3}", self.duration.as_secs_f64() * 1000.0);
         let _ = write!(s, ",\"bytes_sent\":{}", self.bytes_sent);
@@ -272,6 +275,7 @@ mod tests {
             authority: "a.example",
             path: "/x\"y",
             proto: "HTTP/1.1",
+            request_id: "0f1e",
             status: 200,
             duration: Duration::from_micros(1500),
             bytes_sent: 10,
@@ -283,7 +287,7 @@ mod tests {
         };
         assert_eq!(
             e.to_json(UNIX_EPOCH),
-            r#"{"time":"1970-01-01T00:00:00.000Z","port":443,"client":"10.0.0.1:5000","method":"GET","authority":"a.example","path":"/x\"y","proto":"HTTP/1.1","status":200,"duration_ms":1.500,"bytes_sent":10,"route":"ns/r","backend":"ns/svc:80","upstream":"","attempts":1,"error":"line\nbreak"}"#
+            r#"{"time":"1970-01-01T00:00:00.000Z","port":443,"client":"10.0.0.1:5000","method":"GET","authority":"a.example","path":"/x\"y","proto":"HTTP/1.1","request_id":"0f1e","status":200,"duration_ms":1.500,"bytes_sent":10,"route":"ns/r","backend":"ns/svc:80","upstream":"","attempts":1,"error":"line\nbreak"}"#
         );
     }
 }
