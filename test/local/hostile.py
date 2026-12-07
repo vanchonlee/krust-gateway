@@ -421,7 +421,7 @@ def http2_too_many_streams():
     s.sendall(b"".join(get(2 * i + 1, b"/v1?delay=1000") for i in range(150)))
     count = lambda got, kind, code=0: sum(1 for f in got if f[0] == kind and f[2] == code)
     # The backend of this test takes its time with 100 requests at once.
-    got, closed = frames(s, 15, lambda got: count(got, HEADERS) + count(got, RST_STREAM, REFUSED_STREAM) >= 150)
+    got, closed = frames(s, 30, lambda got: count(got, HEADERS) + count(got, RST_STREAM, REFUSED_STREAM) >= 150)
     refused, answered = count(got, RST_STREAM, REFUSED_STREAM), count(got, HEADERS)
     check("HTTP/2 streams beyond 100 at once are refused, the others served", refused == 50 and answered == 100 and not closed, f"{refused} refused, {answered} answered, closed: {closed}")
     s.close()
