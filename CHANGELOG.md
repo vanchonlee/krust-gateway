@@ -4,7 +4,7 @@ All notable changes are listed here. The project follows
 [Semantic Versioning](https://semver.org/); before 1.0, minor versions may
 break the contract or flags.
 
-## Unreleased
+## v0.5.0 (2026-12-07)
 
 Where the proxy had no limit, or Pingora's, the defaults below are the ones
 Envoy and Envoy Gateway ship, unless noted.
@@ -51,6 +51,10 @@ Changed:
   messages) needs a higher value. Requests to HTTP/2 backends (gRPC) have
   no such limit yet: Pingora's would also end a call whose client is
   still sending.
+- **The proxy serves 1 to 5% fewer requests a second** than 0.4.1 in the
+  [benchmark](docs/benchmark.md), and uses less memory. The limit on a
+  silent backend is a timer for every request: 5 µs of CPU, measured on
+  its own. `GW_STREAM_IDLE_SECONDS=0` takes it away with the limit.
 - **Connecting to a backend may take 10 seconds**, its TLS handshake
   included (`GW_CONNECT_SECONDS`). Before, the proxy waited for as long as
   the system kept trying: two minutes for an address nothing answers at.

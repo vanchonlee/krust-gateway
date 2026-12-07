@@ -29,7 +29,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 
 IMPL=${1:?usage: test/bench/run.sh krust-gateway|envoy-gateway}
-KRUST_VERSION=${KRUST_VERSION:-0.4.1}
+KRUST_VERSION=${KRUST_VERSION:-0.5.0}
 EG_VERSION=${EG_VERSION:-v1.10.0}
 GWAPI_VERSION=${GWAPI_VERSION:-v1.7.0}
 DURATION=${DURATION:-15s}

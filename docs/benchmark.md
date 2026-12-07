@@ -67,6 +67,16 @@ same way on 2026-12-07 and is not in the table: no run was slower than
 request, HTTPS 16,418, a new connection per request 9,885), and its
 memory was the same within 7 MiB.
 
+0.5.0, which gives up requests on which nothing moves, was measured the
+same way on 2026-12-07 and is not in the table either. It serves 1 to 5%
+fewer requests a second than 0.4.1 (HTTP with keep-alive 18,012 at 111 µs
+of CPU per request, HTTPS 15,701, a new connection per request 9,605,
+gRPC 8,541 against 8,835): the limit on a silent backend sets a timer for
+every request, which alone measured 5 µs of CPU per request, and
+`GW_STREAM_IDLE_SECONDS=0` takes away with the limit. Its memory is
+lower: 47 MiB after the first six runs against 59, and 73 MiB with 1,000
+routes against 104.
+
 | | krust-gateway 0.4.0 | krust-gateway 0.2.3 | krust-gateway 0.2.2 | Envoy Gateway v1.10.0 |
 |---|---|---|---|---|
 | **HTTP, keep-alive, max rate** | | | | |
