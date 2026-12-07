@@ -3,8 +3,8 @@ name: krust-gateway
 description: Kubernetes Gateway API implementation with a Go controller and a Rust data plane built on Pingora.
 type: application
 # Both are set to the release version by the release workflow.
-version: 0.4.0
-appVersion: "0.4.0"
+version: 0.4.1
+appVersion: "0.4.1"
 home: https://github.com/vanchonlee/krust-gateway
 sources:
   - https://github.com/vanchonlee/krust-gateway

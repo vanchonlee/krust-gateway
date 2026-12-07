@@ -61,6 +61,12 @@ source just before the release. From this version the proxy adds
 as Envoy Gateway does; 0.2.3 and 0.2.2 sent a request on with the headers
 it came with.
 
+0.4.1, which limits what a client connection may cost, was measured the
+same way on 2026-12-07 and is not in the table: no run was slower than
+0.4.0's (HTTP with keep-alive 18,341 requests/s at 109 µs of CPU per
+request, HTTPS 16,418, a new connection per request 9,885), and its
+memory was the same within 7 MiB.
+
 | | krust-gateway 0.4.0 | krust-gateway 0.2.3 | krust-gateway 0.2.2 | Envoy Gateway v1.10.0 |
 |---|---|---|---|---|
 | **HTTP, keep-alive, max rate** | | | | |
