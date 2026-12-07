@@ -29,6 +29,55 @@ pub fn request(req: &mut RequestHeader, client: Option<IpAddr>, https: bool) {
     request_id(req);
 }
 
+/// What becomes of a request with an underscore in the name of a header.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Underscores {
+    /// The request is refused (400).
+    Reject,
+    /// Those headers are removed and the rest of the request goes on.
+    Drop,
+    /// Nothing: the headers reach the backend.
+    Allow,
+}
+
+impl Underscores {
+    /// From the word in GW_HEADERS_WITH_UNDERSCORES.
+    pub fn parse(word: &str) -> Option<Self> {
+        match word {
+            "reject" => Some(Self::Reject),
+            "drop" => Some(Self::Drop),
+            "allow" => Some(Self::Allow),
+            _ => None,
+        }
+    }
+}
+
+/// Deals with headers that have an underscore in their name as `action`
+/// says; false when the request is to be refused. Call before
+/// [`request`], and before anything reads the headers.
+///
+/// Much software hands headers to the application as variables named
+/// after them, with `-` turned into `_` (CGI, and what follows it: WSGI,
+/// PHP, Rack). There `X_Forwarded_For` and `X-Forwarded-For` are one name,
+/// and a client that sends the first can pass for another address, or undo
+/// a header a route sets, past a proxy that only knows the second. Envoy
+/// Gateway refuses such requests unless told otherwise, and nginx drops
+/// the headers.
+pub fn underscores(req: &mut RequestHeader, action: Underscores) -> bool {
+    let has = |name: &HeaderName| name.as_str().contains('_');
+    if action == Underscores::Allow || !req.headers.keys().any(has) {
+        return true;
+    }
+    if action == Underscores::Reject {
+        return false;
+    }
+    let names: Vec<HeaderName> = req.headers.keys().filter(|n| has(n)).cloned().collect();
+    for name in &names {
+        req.remove_header(name);
+    }
+    true
+}
+
 thread_local! {
     /// Where request ids come from: a generator per thread, seeded with
     /// what the system gives the standard library for its hash maps, so
@@ -242,6 +291,28 @@ mod tests {
             r.append_header(*n, *v).unwrap();
         }
         r
+    }
+
+    #[test]
+    fn headers_with_an_underscore_are_refused_dropped_or_let_through() {
+        let headers = [("x_forwarded_for", "10.0.0.1"), ("x-forwarded-for", "10.0.0.2"), ("x_a", "1"), ("x_a", "2")];
+        let mut r = req(&headers);
+        assert!(!underscores(&mut r, Underscores::Reject));
+        assert!(underscores(&mut r, Underscores::Allow));
+        assert_eq!(r.headers.len(), 4);
+        assert!(underscores(&mut r, Underscores::Drop));
+        assert_eq!(r.headers.len(), 1);
+        assert_eq!(r.headers["x-forwarded-for"], "10.0.0.2");
+
+        // Nothing to do for a request without one, whatever the setting.
+        let mut r = req(&[("x-forwarded-for", "10.0.0.2"), ("accept", "a_b")]);
+        assert!(underscores(&mut r, Underscores::Reject));
+        assert_eq!(r.headers.len(), 2);
+
+        assert_eq!(Underscores::parse("reject"), Some(Underscores::Reject));
+        assert_eq!(Underscores::parse("drop"), Some(Underscores::Drop));
+        assert_eq!(Underscores::parse("allow"), Some(Underscores::Allow));
+        assert_eq!(Underscores::parse("yes"), None);
     }
 
     #[test]
