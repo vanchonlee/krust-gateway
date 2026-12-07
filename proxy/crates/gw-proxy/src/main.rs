@@ -111,6 +111,7 @@ const PAGE_RECLAIM_ON_FREE: c_int = 35;
 
 unsafe extern "C" {
     fn mi_option_set(option: c_int, value: c_long);
+    fn mi_collect(force: bool);
 }
 
 /// Stops memory from piling up with threads that have no use for it. Call
@@ -132,6 +133,31 @@ fn tune_allocator() {
     }
 }
 
+/// How often [`return_memory`] looks for memory to hand back.
+const RETURN_MEMORY_EVERY: Duration = Duration::from_secs(10);
+
+/// Hands memory the proxy no longer uses back to the system while it is
+/// quiet.
+///
+/// mimalloc gives freed memory back a moment after it was freed, but only
+/// as part of serving a later allocation or free. After a wave of
+/// connections followed by silence there is no later one: 8,000 connections
+/// opened and closed left the proxy at 396 MiB for as long as nothing
+/// happened, where two seconds of requests brought it to 51 MiB. A thread
+/// that asks every few seconds does the same without the requests. Not
+/// forced: only what mimalloc had already set aside to return goes.
+fn return_memory() {
+    let look = || {
+        // mimalloc does nothing for a thread that has not allocated yet.
+        drop(std::hint::black_box(Vec::<u8>::with_capacity(64)));
+        loop {
+            std::thread::sleep(RETURN_MEMORY_EVERY);
+            unsafe { mi_collect(false) };
+        }
+    };
+    std::thread::Builder::new().name("return-memory".into()).spawn(look).expect("thread to return memory");
+}
+
 /// Everything the controller sent, as one unit: a request or connection
 /// takes one snapshot and never sees two configurations.
 #[derive(Default)]
@@ -149,6 +175,12 @@ struct GatewayProxy {
     send_timeout: Option<Duration>,
     /// See [`HEADER_BYTES`]; 0 for no limit of the proxy's own.
     header_bytes: usize,
+    /// What becomes of a request with an underscore in a header's name.
+    underscores: sanitize::Underscores,
+    /// See [`STREAM_IDLE_TIMEOUT`]; None for no limit.
+    stream_idle: Option<Duration>,
+    /// See [`CONNECT_TIMEOUT`]; None for no limit.
+    connect_timeout: Option<Duration>,
     /// Counters of the port's requests over HTTP/1.1 and HTTP/2.
     protocols: [Arc<metrics::Counter>; 2],
 }
@@ -208,6 +240,22 @@ const HEADER_BYTES: usize = 64 * 1024;
 /// in-flight limit for as long as it liked.
 const SEND_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// How long nothing may move on a request, unless GW_STREAM_IDLE_SECONDS
+/// says otherwise: Envoy's stream idle timeout, five minutes there as well.
+/// Between proxy and an HTTP/1.1 backend the request is answered 504 then
+/// (see `upstream_peer` for HTTP/2 backends). Between client and proxy Pingora has a limit of its own for the body of an
+/// HTTP/1.1 request (a minute); for a request that takes bytes from the
+/// client otherwise, an HTTP/2 request body or a WebSocket, the proxy
+/// closes the connection.
+const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// How long connecting to a backend may take, its TLS handshake included,
+/// unless GW_CONNECT_SECONDS says otherwise: what Envoy Gateway allows.
+/// Pingora waits for as long as the system keeps trying, two minutes for
+/// an address nothing answers at. A request timeout of the route that is
+/// shorter comes first.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// Highest number of attempts per request Pingora allows; each rule's own
 /// limit applies below it.
 const MAX_ATTEMPTS: usize = 64;
@@ -237,6 +285,14 @@ impl ProxyHttp for GatewayProxy {
 
     async fn request_filter(&self, session: &mut Session, ctx: &mut Ctx) -> Result<bool> {
         ctx.conn = conn::request(session.digest(), session.is_http2());
+        // Pingora gives up an HTTP/1.1 body that stops arriving, but waits
+        // for one over HTTP/2 without a limit.
+        if session.is_http2()
+            && !session.is_body_done()
+            && let Some(c) = &mut ctx.conn
+        {
+            c.takes_more();
+        }
         session.set_write_timeout(self.send_timeout);
         if self.access_log {
             let req = session.req_header();
@@ -249,6 +305,10 @@ impl ProxyHttp for GatewayProxy {
             // The body, if there is one, is not worth reading.
             session.set_keepalive(None);
             respond(session, Response::status(http::StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE)).await?;
+            return Ok(true);
+        }
+        if !sanitize::underscores(session.req_header_mut(), self.underscores) {
+            respond(session, Response::status(http::StatusCode::BAD_REQUEST)).await?;
             return Ok(true);
         }
         let client = session.client_addr().and_then(|a| a.as_inet()).map(|a| a.ip());
@@ -312,14 +372,28 @@ impl ProxyHttp for GatewayProxy {
         }
         let mut peer = new_peer(&ctx.config, &f.upstream.backend, addr)?;
         ctx.attempt_deadline = limit.map(|l| Instant::now() + l);
+        let http2 = matches!(f.upstream.backend.app_protocol(), AppProtocol::H2c | AppProtocol::H2);
+        let o = &mut peer.options;
+        // How long nothing may move between proxy and backend. With an
+        // HTTP/1.1 backend Pingora starts the time again whenever the
+        // request's body moves too, so a backend that says nothing during
+        // a long upload is not cut off. With an HTTP/2 backend it does
+        // not: the limit would end a gRPC call whose client streams for
+        // longer before the backend answers, so there is none.
+        if !http2 {
+            o.read_timeout = self.stream_idle;
+            o.write_timeout = self.stream_idle;
+        }
+        o.connection_timeout = self.connect_timeout;
+        o.total_connection_timeout = self.connect_timeout;
         if let Some(l) = limit {
-            // Each I/O step gets the whole remaining time; the body filter
-            // checks the total.
-            let o = &mut peer.options;
-            o.connection_timeout = Some(l);
-            o.total_connection_timeout = Some(l);
-            o.read_timeout = Some(l);
-            o.write_timeout = Some(l);
+            // Each I/O step gets the whole remaining time at most; the body
+            // filter checks the total.
+            let step = |own: Option<Duration>| Some(own.map_or(l, |o| o.min(l)));
+            o.connection_timeout = step(o.connection_timeout);
+            o.total_connection_timeout = step(o.total_connection_timeout);
+            o.read_timeout = step(o.read_timeout);
+            o.write_timeout = step(o.write_timeout);
         }
         Ok(Box::new(peer))
     }
@@ -333,6 +407,9 @@ impl ProxyHttp for GatewayProxy {
     ) -> Result<()> {
         if let Some(t) = &mut ctx.mirror {
             t.chunk(body.as_ref(), end_of_stream);
+        }
+        if let Some(c) = &mut ctx.conn {
+            c.moved(end_of_stream);
         }
         Ok(())
     }
@@ -361,8 +438,17 @@ impl ProxyHttp for GatewayProxy {
         checked
     }
 
-    async fn upstream_response_filter(&self, _session: &mut Session, upstream: &mut ResponseHeader, ctx: &mut Ctx) -> Result<()> {
+    async fn upstream_response_filter(&self, session: &mut Session, upstream: &mut ResponseHeader, ctx: &mut Ctx) -> Result<()> {
         let status = upstream.status.as_u16();
+        if status == 101 && session.is_upgrade_req() {
+            // What the client sends from here on is no request body, and
+            // Pingora's limit for one would close a WebSocket on which
+            // nothing was said for a minute.
+            session.set_read_timeout(None);
+            if let Some(c) = &mut ctx.conn {
+                c.takes_more();
+            }
+        }
         if let Some(a) = &mut ctx.attempts
             && a.retry_status(status, Instant::now())
         {
@@ -394,6 +480,9 @@ impl ProxyHttp for GatewayProxy {
         let now = Instant::now();
         if ctx.attempt_deadline.is_some_and(|d| now >= d) {
             return Error::e_explain(ErrorType::ReadTimedout, "backend request timeout").map_err(|e| e.into_up());
+        }
+        if let Some(c) = &mut ctx.conn {
+            c.moved(false);
         }
         Ok(None)
     }
@@ -670,6 +759,7 @@ fn main() {
         .collect();
 
     tune_allocator();
+    return_memory();
     let mut server = Server::new(Some(Opt::parse_args())).expect("server config");
     let conf = Arc::get_mut(&mut server.configuration).expect("server config is not shared yet");
     conf.max_retries = MAX_ATTEMPTS;
@@ -693,6 +783,7 @@ fn main() {
     let idle = shutdown::seconds(env("GW_IDLE_SECONDS"), "GW_IDLE_SECONDS", IDLE_TIMEOUT);
     let h2_idle = shutdown::seconds(env("GW_H2_IDLE_SECONDS"), "GW_H2_IDLE_SECONDS", idle);
     let send = shutdown::seconds(env("GW_SEND_SECONDS"), "GW_SEND_SECONDS", SEND_TIMEOUT);
+    let stream_idle = shutdown::seconds(env("GW_STREAM_IDLE_SECONDS"), "GW_STREAM_IDLE_SECONDS", STREAM_IDLE_TIMEOUT);
     let limits = conn::Limits {
         first_request: shutdown::seconds(env("GW_HEADER_SECONDS"), "GW_HEADER_SECONDS", HEADER_TIMEOUT),
         idle,
@@ -702,7 +793,14 @@ fn main() {
         },
         header_bytes: env("GW_HEADER_BYTES")
             .map_or(HEADER_BYTES, |v| v.parse().expect("GW_HEADER_BYTES must be a number, 0 for no limit")),
+        // A second after the limit between proxy and backend, which ends
+        // the one request and is the one to act wherever it can.
+        stream_idle: if stream_idle.is_zero() { stream_idle } else { stream_idle + Duration::from_secs(1) },
     };
+    let connect = shutdown::seconds(env("GW_CONNECT_SECONDS"), "GW_CONNECT_SECONDS", CONNECT_TIMEOUT);
+    let underscores = env("GW_HEADERS_WITH_UNDERSCORES").map_or(sanitize::Underscores::Reject, |v| {
+        sanitize::Underscores::parse(&v).expect("GW_HEADERS_WITH_UNDERSCORES must be reject, drop or allow")
+    });
     if access_log {
         access_log::start();
     }
@@ -757,6 +855,9 @@ fn main() {
                 access_log,
                 send_timeout: (!send.is_zero()).then_some(send),
                 header_bytes: limits.header_bytes,
+                underscores,
+                stream_idle: (!stream_idle.is_zero()).then_some(stream_idle),
+                connect_timeout: (!connect.is_zero()).then_some(connect),
                 protocols: METRICS.protocols(port),
             };
             let mut app = http_proxy(&server.configuration, proxy);

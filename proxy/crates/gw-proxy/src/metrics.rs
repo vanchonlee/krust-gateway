@@ -122,7 +122,7 @@ impl Metrics {
             client_connections_open: Family::new("gw_http_connections_open", "Client connections open now.", "gauge"),
             client_connections_closed: Family::new(
                 "gw_http_connections_closed_total",
-                "Client connections the proxy closed: no request in time, idle, a header without end, evicted to make room, or a failed TLS handshake.",
+                "Client connections the proxy closed: no request in time, idle, a header without end, a request that stalled, evicted to make room, or a failed TLS handshake.",
                 "counter",
             ),
             connection_requests: Family::new(

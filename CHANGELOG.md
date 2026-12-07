@@ -4,6 +4,68 @@ All notable changes are listed here. The project follows
 [Semantic Versioning](https://semver.org/); before 1.0, minor versions may
 break the contract or flags.
 
+## Unreleased
+
+Where the proxy had no limit, or Pingora's, the defaults below are the ones
+Envoy and Envoy Gateway ship, unless noted.
+
+Security:
+
+- **A request on which nothing moves is given up after five minutes**
+  (`GW_STREAM_IDLE_SECONDS`, Envoy's stream idle timeout; 0 for no limit).
+  Pingora gives up the body of an HTTP/1.1 request after a minute without
+  a byte, but waits for one over HTTP/2 without a limit: a client that
+  sent the header of an upload and then nothing, or that went away
+  without closing its connection, kept its stream, a backend connection
+  and a place under the in-flight limit until the proxy restarted, unless
+  the route had a timeout. Now the request is answered 504 when nothing
+  has moved between proxy and backend for that long, in either direction.
+  Where that cannot be told, because the backend answered without reading
+  all of the request or speaks HTTP/2 itself (gRPC), the proxy closes the
+  client's connection instead once nothing has moved on any request that
+  still takes bytes from the client, with the other streams on it, and
+  counts it in `gw_http_connections_closed_total{reason="stalled"}`.
+- **A request with an underscore in the name of a header is answered
+  400**, as Envoy Gateway does; nginx drops such headers. To an
+  application that gets its headers as variables (CGI, WSGI, PHP, Rack)
+  `X_Forwarded_For` is the same name as `X-Forwarded-For`, so a client
+  could pass for another address, or undo a header a route sets, with a
+  header the proxy did not take for either. `GW_HEADERS_WITH_UNDERSCORES`
+  set to `drop` removes the headers and serves the request, and `allow`
+  is how it was.
+- **A proxy without a memory limit allows 50,000 connections**, where it
+  had no limit at all; proxy pods have no memory limit unless the chart's
+  `proxy.memory` or a GatewayParameters sets one. The number is the one
+  Envoy's guide for proxies at the edge sets and Envoy Gateway ships.
+  With a memory limit the limit follows it as before, and
+  `GW_MAX_CONNECTIONS` sets another.
+
+Changed:
+
+- **An HTTP/1.1 backend that says nothing for five minutes is given up**
+  (504), by the same `GW_STREAM_IDLE_SECONDS`: one that takes longer to
+  begin its answer, or pauses for longer within it, while nothing comes
+  from the client either. Before, a route without `timeouts` waited for
+  as long as the backend kept the connection. A response that is rightly
+  silent for longer (long polling, server-sent events without keep-alive
+  messages) needs a higher value. Requests to HTTP/2 backends (gRPC) have
+  no such limit yet: Pingora's would also end a call whose client is
+  still sending.
+- **Connecting to a backend may take 10 seconds**, its TLS handshake
+  included (`GW_CONNECT_SECONDS`). Before, the proxy waited for as long as
+  the system kept trying: two minutes for an address nothing answers at.
+- **A WebSocket may be silent for five minutes, not one.** Before,
+  Pingora's minute for a request body applied to upgraded connections: a
+  WebSocket on which neither side said anything for 60 s was closed.
+
+Fixed:
+
+- **Memory that a peak of connections took is given back.** After 8,000
+  connections had come and gone the proxy stayed at 396 MiB for as long as
+  it had nothing to do: the allocator returns freed memory only while it
+  serves later requests for memory. A thread now asks it to every ten
+  seconds, and the same proxy is at 41 MiB half a minute later.
+
 ## v0.4.1 (2026-12-07)
 
 Security:

@@ -74,6 +74,15 @@ pub struct Limits {
     /// How long the header of an HTTP/1.1 request may be, in bytes; 0 for
     /// Pingora's own limit of 1 MiB. HTTP/2 has its own (64 KiB).
     pub header_bytes: usize,
+    /// How long nothing may move, in either direction, on a connection with
+    /// a request that still takes bytes from the client: an HTTP/2 request
+    /// whose body has not ended, or an upgraded one (WebSocket). Zero for
+    /// no limit. Pingora has none for these; for the body of an HTTP/1.1
+    /// request it has its own, of 60 seconds without a byte. While the
+    /// backend is waited for as well, the limit on that ends the request
+    /// alone; this one is for when nothing else is waited for, as after a
+    /// backend answered a request without reading all of it.
+    pub stream_idle: Duration,
 }
 
 /// How much of a request's body may arrive with its header: Pingora reads
@@ -88,10 +97,15 @@ const READ_AHEAD: u64 = 64 * 1024;
 /// ends it. The rest is room for the requests of the in-flight limit.
 pub const BYTES_PER_CONNECTION: u64 = 384 * 1024;
 
-/// The default for [`Limits::max`] for a container memory limit; no limit
-/// without one.
+/// The default for [`Limits::max`] when the container has no memory limit
+/// to size it by: what Envoy's guide for proxies at the edge sets
+/// (`global_downstream_max_connections`) and Envoy Gateway ships.
+pub const MAX_WITHOUT_MEMORY_LIMIT: usize = 50_000;
+
+/// The default for [`Limits::max`]: what a container memory limit has room
+/// for, or [`MAX_WITHOUT_MEMORY_LIMIT`].
 pub fn default_max(memory_limit: Option<u64>) -> usize {
-    memory_limit.map_or(0, |m| (m / BYTES_PER_CONNECTION).max(1) as usize)
+    memory_limit.map_or(MAX_WITHOUT_MEMORY_LIMIT, |m| (m / BYTES_PER_CONNECTION).max(1) as usize)
 }
 
 /// A clock in milliseconds. It starts an hour in, so that tests can write a
@@ -119,6 +133,12 @@ struct Conn {
     /// When the connection last went from a request in progress to none, or
     /// was accepted: see [`now`].
     quiet_since: AtomicU64,
+    /// Requests that still take bytes from the client (see
+    /// [`Request::takes_more`]), when one of them last moved a byte either
+    /// way or began to, and the word that there is one after none.
+    taking: AtomicU64,
+    moved_at: AtomicU64,
+    taken: Notify,
     /// Chosen to make room for a new connection, and how it is told.
     evicted: AtomicBool,
     evict: Notify,
@@ -135,6 +155,9 @@ impl Conn {
             unclaimed: AtomicU64::new(0),
             metered: AtomicBool::new(true),
             quiet_since: AtomicU64::new(now()),
+            taking: AtomicU64::new(0),
+            moved_at: AtomicU64::new(0),
+            taken: Notify::new(),
             evicted: AtomicBool::new(false),
             evict: Notify::new(),
         }
@@ -156,14 +179,23 @@ impl Conn {
         self.unclaimed.fetch_add(bytes, Relaxed) + bytes
     }
 
+    /// Resolves when the connection has been open for longer than `limits`
+    /// allow, with the reason for the metrics. It is dropped with the
+    /// connection otherwise.
+    async fn overstays(&self, limits: Limits) -> &'static str {
+        tokio::select! {
+            reason = self.quiet_too_long(limits) => reason,
+            reason = self.stalls(limits.stream_idle) => reason,
+        }
+    }
+
     /// Resolves when the connection has had no request in progress for
-    /// longer than `limits` allow, with the reason for the metrics. It is
-    /// dropped with the connection otherwise.
+    /// longer than `limits` allow.
     ///
     /// A request counts from the end of its header, so this is also the
     /// limit for a client that sends a header a byte at a time: Pingora's
     /// own timeout starts again with every byte.
-    async fn overstays(&self, limits: Limits) -> &'static str {
+    async fn quiet_too_long(&self, limits: Limits) -> &'static str {
         loop {
             let (limit, reason) = match self.requests.load(Relaxed) {
                 0 => (limits.first_request, "no_request"),
@@ -178,6 +210,29 @@ impl Conn {
                 None => limit,
             };
             tokio::time::sleep(wait).await;
+        }
+    }
+
+    /// Resolves when a request on the connection still takes bytes from the
+    /// client and nothing has moved for `limit`, on any such request and
+    /// in either direction: the client has gone, or holds its requests
+    /// without sending them. Responses count, because a client may well
+    /// only listen (a WebSocket, a gRPC stream). The whole connection goes;
+    /// from here one HTTP/2 stream cannot be ended alone.
+    async fn stalls(&self, limit: Duration) -> &'static str {
+        if limit.is_zero() {
+            return std::future::pending().await;
+        }
+        loop {
+            if self.taking.load(Relaxed) == 0 {
+                self.taken.notified().await;
+                continue;
+            }
+            let still = Duration::from_millis(now().saturating_sub(self.moved_at.load(Relaxed)));
+            if still >= limit {
+                return "stalled";
+            }
+            tokio::time::sleep(limit - still).await;
         }
     }
 }
@@ -220,13 +275,45 @@ impl Drop for Conn {
 }
 
 /// A request in progress on a tracked connection; dropped when it ends.
-pub struct Request(Arc<Conn>);
+pub struct Request {
+    conn: Arc<Conn>,
+    /// Whether the request still takes bytes from the client.
+    taking: bool,
+}
+
+impl Request {
+    /// The request takes bytes from the client from here on, for nobody
+    /// knows how long: see [`Limits::stream_idle`].
+    pub fn takes_more(&mut self) {
+        if !std::mem::replace(&mut self.taking, true) {
+            self.conn.moved_at.store(now(), Relaxed);
+            if self.conn.taking.fetch_add(1, Relaxed) == 0 {
+                self.conn.taken.notify_one();
+            }
+        }
+    }
+
+    /// Bytes of the request or of its response went through; `last` when
+    /// they were the last from the client.
+    pub fn moved(&mut self, last: bool) {
+        if self.taking {
+            self.conn.moved_at.store(now(), Relaxed);
+            if last {
+                self.taking = false;
+                self.conn.taking.fetch_sub(1, Relaxed);
+            }
+        }
+    }
+}
 
 impl Drop for Request {
     fn drop(&mut self) {
+        if self.taking {
+            self.conn.taking.fetch_sub(1, Relaxed);
+        }
         // Before the count: nobody may see "quiet" with the old time.
-        self.0.quiet_since.store(now(), Relaxed);
-        self.0.active.fetch_sub(1, Relaxed);
+        self.conn.quiet_since.store(now(), Relaxed);
+        self.conn.active.fetch_sub(1, Relaxed);
     }
 }
 
@@ -248,7 +335,7 @@ pub fn request(digest: Option<&Digest>, http2: bool) -> Option<Request> {
     conn.unclaimed.store(0, Relaxed);
     let active = conn.active.fetch_add(1, Relaxed) + 1;
     conn.peak.fetch_max(active, Relaxed);
-    Some(Request(conn))
+    Some(Request { conn, taking: false })
 }
 
 /// Takes a connection out of [`OPEN`] when Pingora is done with it, also
@@ -654,7 +741,8 @@ mod tests {
         assert!(!out.contains("gw_http2_connection_peak_streams_count{port=\"60003\""), "{out}");
     }
 
-    const NEVER: Limits = Limits { first_request: Duration::ZERO, idle: Duration::ZERO, max: 0, header_bytes: 0 };
+    const NEVER: Limits =
+        Limits { first_request: Duration::ZERO, idle: Duration::ZERO, max: 0, header_bytes: 0, stream_idle: Duration::ZERO };
 
     /// Whether `conn` overstays `limits` within `within`, and why.
     async fn overstays_within(conn: &Conn, limits: Limits, within: Duration) -> Option<&'static str> {
@@ -760,6 +848,42 @@ mod tests {
         assert_eq!(overstays_within(&conn, limits, ms(500)).await, Some("no_request"));
     }
 
+    #[tokio::test]
+    async fn a_request_that_takes_bytes_may_only_be_still_for_so_long() {
+        let ms = Duration::from_millis;
+        let limits = Limits { stream_idle: ms(80), ..NEVER };
+        let conn = Arc::new(Conn::new(60014));
+        let mut upload = CURRENT.sync_scope(conn.clone(), || request(None, false)).expect("tracked");
+        assert_eq!(overstays_within(&conn, limits, ms(200)).await, None, "a request that waits for its response may wait");
+
+        upload.takes_more();
+        upload.takes_more();
+        assert_eq!(overstays_within(&conn, limits, ms(40)).await, None, "too early");
+        upload.moved(false);
+        assert_eq!(overstays_within(&conn, limits, ms(60)).await, None, "bytes moved: the time starts again");
+        assert_eq!(overstays_within(&conn, limits, ms(500)).await, Some("stalled"));
+
+        // Another request on the connection that moves keeps it open, and
+        // the end of the client's bytes ends the limit.
+        let mut stream = CURRENT.sync_scope(conn.clone(), || request(None, false)).expect("tracked");
+        stream.takes_more();
+        assert_eq!(overstays_within(&conn, limits, ms(60)).await, None);
+        stream.moved(true);
+        stream.moved(true);
+        upload.moved(true);
+        assert_eq!(conn.taking.load(Relaxed), 0);
+        assert_eq!(overstays_within(&conn, limits, ms(200)).await, None, "nothing more is due from the client");
+
+        // A request that ends early is no longer waited for either.
+        stream.takes_more();
+        drop(stream);
+        assert_eq!(conn.taking.load(Relaxed), 0);
+        assert_eq!(overstays_within(&conn, limits, ms(200)).await, None);
+        // Without a limit nothing is closed.
+        upload.takes_more();
+        assert_eq!(overstays_within(&conn, NEVER, ms(200)).await, None);
+    }
+
     #[test]
     fn only_a_settled_connection_without_a_request_is_evicted() {
         let since = |c: &Conn, ago: Duration| c.quiet_since.store(now().saturating_sub(ago.as_millis() as u64), Relaxed);
@@ -806,7 +930,7 @@ mod tests {
         assert_eq!(default_max(Some(1 << 30)), 2730);
         assert_eq!(default_max(Some(384 << 20)), 1024);
         assert_eq!(default_max(Some(1)), 1);
-        assert_eq!(default_max(None), 0);
+        assert_eq!(default_max(None), 50_000);
     }
 
     #[test]

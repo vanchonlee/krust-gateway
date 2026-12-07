@@ -27,19 +27,23 @@ The project is pre-1.0: fixes go to the latest release only.
   `Transfer-Encoding` are refused; headers a client names in `Connection`
   are removed before a route's filters run; the client's address is added
   to `X-Forwarded-For` and `X-Forwarded-Proto` is set, so a client cannot
-  pass for another address or for HTTPS. An `X-Request-Id` that comes
-  with a request is kept as it is: treat it as a label for finding the
-  request in logs, never as proof of anything.
+  pass for another address or for HTTPS; a request with an underscore in
+  the name of a header, which many applications cannot tell from a
+  hyphen, is answered 400. An `X-Request-Id` that comes with a request is
+  kept as it is: treat it as a label for finding the request in logs,
+  never as proof of anything.
 - Connections: a client has 60 s for its TLS handshake and the header of
   its first request, however slowly it sends them; a request header may
   be 64 KiB long; a connection without a request in progress is closed
   after an hour; a response the client does not read is given up after
-  60 s without progress. The number of connections, counted from the
-  moment they are accepted, is limited by the container's memory, and at
-  the limit a quiet connection goes for each new one. HTTP/2 connections
-  that reset streams in a row, send a header without end or open more
-  than 100 streams at once are stopped. `test/local/hostile.py` checks
-  each of these against a running proxy.
+  60 s without progress; a request on which nothing moves in either
+  direction is given up after five minutes, and the body of an HTTP/1.1
+  request that stops arriving after one. The number of connections,
+  counted from the moment they are accepted, is limited by the container's
+  memory, and at the limit a quiet connection goes for each new one.
+  HTTP/2 connections that reset streams in a row, send a header without
+  end or open more than 100 streams at once are stopped.
+  `test/local/hostile.py` checks each of these against a running proxy.
 - Pods: controller and proxies run as non-root with a read-only root
   filesystem, no capabilities and the default seccomp profile, in
   distroless images.
@@ -51,15 +55,15 @@ The project is pre-1.0: fixes go to the latest release only.
 - The proxy's metrics port (9091) needs no authentication and shows route
   and backend names. Limit who can reach it with a NetworkPolicy if that
   matters in your cluster.
-- A request body sent very slowly is not cut off: every read may take
-  60 s, and a client that sends a byte in time keeps its request, and the
-  backend's, going. A `timeouts.request` on the HTTPRoute bounds the whole
-  request.
-- The limits on connections are sized for a proxy that has a memory
-  limit: without one there is no limit on connections or on requests in
-  flight unless `GW_MAX_CONNECTIONS` and `GW_MAX_IN_FLIGHT` set them.
-  Memory that a peak of connections took is reused but not given back to
-  the system.
+- A request body sent very slowly is not cut off, only one that stops: a
+  client that sends a byte in time keeps its request, and the backend's,
+  going, and so its place under the in-flight limit. A `timeouts.request`
+  on the HTTPRoute bounds the whole request. There is no limit per client
+  address.
+- The limits on connections and on requests in flight are sized by the
+  proxy's memory limit. Without one the proxy allows 50,000 connections,
+  as Envoy Gateway does, and has no limit on requests in flight;
+  `GW_MAX_CONNECTIONS` and `GW_MAX_IN_FLIGHT` set others.
 - TCPRoute connections have no idle timeout: a TCP client may stay silent
   for as long as it likes, as with a plain TCP load balancer. They count
   towards the proxy's in-flight limit.

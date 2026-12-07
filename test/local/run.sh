@@ -27,7 +27,7 @@ openssl s_server -quiet -www -accept 9443 -cert "$tmp/cert.pem" -key "$tmp/key.p
 bin/gw-controller -xds-listen 127.0.0.1:18000 -static "test/local/edge.yaml,$tmp/secret.yaml" 2>/tmp/gw-controller.log & pids+=($!)
 GW_NODE_ID=web/edge GW_XDS_ADDRESS=http://127.0.0.1:18000 GW_LISTEN_PORTS=8080,8443/https,8444/tls,8445/https,8446/tcp,8447/udp RUST_LOG=info \
   GW_DRAIN_SECONDS=2 GW_GRACE_SECONDS=1 GW_H2_IDLE_SECONDS=2 \
-  GW_HEADER_SECONDS=3 GW_HEADER_BYTES=16384 GW_IDLE_SECONDS=4 GW_SEND_SECONDS=3 GW_MAX_CONNECTIONS=40 proxy/target/debug/gw-proxy >"$tmp/access.log" 2>/tmp/gw-proxy.log & pids+=($!)
+  GW_HEADER_SECONDS=3 GW_HEADER_BYTES=16384 GW_IDLE_SECONDS=4 GW_SEND_SECONDS=3 GW_STREAM_IDLE_SECONDS=4 GW_MAX_CONNECTIONS=40 proxy/target/debug/gw-proxy >"$tmp/access.log" 2>/tmp/gw-proxy.log & pids+=($!)
 proxy_pid=$!
 
 # Ready once a request goes through to the echo backend.
@@ -73,11 +73,16 @@ check "x-request-id: given to a request that has none" "id: 8-4-4-4-12" \
   "$(curl -s -H 'host: api.example.com' localhost:8080/v1 | tr 'A-Z' 'a-z' | sed -n -E 's/^x-request-id: [0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\r?$/id: 8-4-4-4-12/p')"
 check "x-request-id: the one the request came with is kept" "x-request-id: from-the-client" \
   "$(curl -s -H 'host: api.example.com' -H 'X-Request-Id: from-the-client' localhost:8080/v1 | tr 'A-Z' 'a-z' | grep x-request-id)"
+check "a header with an underscore in its name: 400" "400 400" \
+  "$(curl -s -o /dev/null -w '%{http_code} ' -H 'host: api.example.com' -H 'x_forwarded_for: 10.0.0.1' localhost:8080/v1; \
+     curl -s -o /dev/null -w '%{http_code}' --http2-prior-knowledge -H 'host: api.example.com' -H 'x_forwarded_for: 10.0.0.1' localhost:8080/v1)"
 check "a request shorter than the HTTP/2 preface is answered" "404" \
   "$(exec 3<>/dev/tcp/127.0.0.1/8080; printf 'GET / HTTP/1.0\r\n\r\n' >&3; timeout 5 head -1 <&3)"
 code() { curl -s -o /dev/null -w '%{http_code}' -H 'host: api.example.com' "localhost:8080$1"; }
 check "request timeout not reached: 200" "200" "$(code '/slow?delay=0')"
 check "request timeout: 504" "504" "$(code '/slow?delay=1000')"
+check "a backend that says nothing for GW_STREAM_IDLE_SECONDS: 504" "504 after 4s" \
+  "$(curl -s -o /dev/null -w '%{http_code} %{time_total}' -m 10 -H 'host: api.example.com' 'localhost:8080/v1?delay=7000' | awk '{printf "%s after %.0fs", $1, $2}')"
 check "retry: 500 twice, then 200" "200" "$(code "/flaky?fail=2&key=a$RANDOM")"
 check "retry: attempts used up, backend 500 passed on" "500" "$(code "/flaky?fail=3&key=b$RANDOM")"
 check "retry: unlisted 503 not retried" "503" "$(code "/flaky?fail=1&status=503&key=c$RANDOM")"
@@ -176,7 +181,7 @@ check "metrics: failed backend connection (subjectAltNames not on the certificat
 
 # Clients that misbehave, see hostile.py; the limits are the ones the proxy
 # was started with above.
-python3 test/local/hostile.py 8080 8443 9091 3 4 3 40 16384 || fail=1
+python3 test/local/hostile.py 8080 8443 9091 3 4 3 40 16384 4 || fail=1
 
 # Last: shutting down. After SIGTERM the proxy still takes new connections
 # for GW_DRAIN_SECONDS, then closes its listeners and exits.

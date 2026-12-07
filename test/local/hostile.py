@@ -1,18 +1,20 @@
 """Clients that misbehave: what the proxy does about them.
 
-    hostile.py <http port> <https port> <metrics port> <header s> <idle s> <send s> <max connections> <header bytes>
+    hostile.py <http port> <https port> <metrics port> <header s> <idle s> <send s> <max connections> <header bytes> <stream idle s>
 
-The five numbers are the limits the proxy was started with
+The six numbers are the limits the proxy was started with
 (GW_HEADER_SECONDS, GW_IDLE_SECONDS, GW_SEND_SECONDS, GW_MAX_CONNECTIONS,
-GW_HEADER_BYTES).
+GW_HEADER_BYTES, GW_STREAM_IDLE_SECONDS).
 Prints a line per check in the format of run.sh and exits 1 if one failed.
 
 Each check is a client a proxy facing the internet meets: one that connects
 and says nothing, one that sends its header a byte at a time, one that
 never reads the response it asked for, one whose header has no end, one
-that opens more connections than the proxy has room for, and their HTTP/2
-counterparts.
+that starts a request body and stops, one that opens more connections than
+the proxy has room for, and their HTTP/2 counterparts.
 """
+import base64
+import os
 import socket
 import ssl
 import struct
@@ -25,6 +27,7 @@ HTTP, HTTPS, METRICS = (int(a) for a in sys.argv[1:4])
 HEADER, IDLE, SEND = (float(a) for a in sys.argv[4:7])
 MAX = int(sys.argv[7])
 HEADER_BYTES = int(sys.argv[8])
+STREAM_IDLE = float(sys.argv[9])
 HOST = b"api.example.com"
 # How late the proxy may be: its timers, and this script's own polling.
 SLACK = 2.5
@@ -195,8 +198,7 @@ def large_header():
         status = s.recv(65536).split(b"\r\n", 1)[0]
     except OSError:
         status = b""
-    # The backend of the test knows no POST; its answer shows the request got there.
-    check("a large request body is not taken for a header", b" 501" in status, f"{status!r}")
+    check("a large request body is not taken for a header", b" 200" in status, f"{status!r}")
     s.close()
 
 
@@ -320,6 +322,37 @@ def handshakes_count():
         s.close()
 
 
+def websocket(path):
+    """An upgraded connection, or None when the proxy did not upgrade it."""
+    s = connect()
+    key = base64.b64encode(os.urandom(16))
+    s.sendall(b"GET " + path + b" HTTP/1.1\r\nhost: " + HOST + b"\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-key: " + key + b"\r\nsec-websocket-version: 13\r\n\r\n")
+    s.settimeout(5)
+    head = b""
+    while b"\r\n\r\n" not in head:
+        more = s.recv(4096)
+        if not more:
+            return None
+        head += more
+    return s if b" 101 " in head.split(b"\r\n")[0] + b" " else None
+
+
+def websocket_idle():
+    name = "a WebSocket on which nothing moves is closed"
+    s = websocket(b"/ws")
+    if s:
+        expect_closed(name, s, STREAM_IDLE)
+    else:
+        check(name, False, "not upgraded")
+
+
+def websocket_listener():
+    # The client says nothing; the backend sends a message twice a second.
+    s = websocket(b"/ws?tick=500")
+    took = s and closed_after(s, STREAM_IDLE + SLACK)
+    check("a WebSocket whose client only listens stays open", s and took is None, f"closed after {took:.1f}s" if s and took else "not upgraded")
+
+
 # --- HTTP/2, with prior knowledge on the plain port ---------------------------
 
 PREFACE = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
@@ -336,6 +369,13 @@ def get(stream, path, end_headers=True):
     """A GET as a HEADERS frame; HPACK without its table or Huffman."""
     block = b"\x82\x86\x04" + bytes([len(path)]) + path + b"\x01" + bytes([len(HOST)]) + HOST
     return frame(HEADERS, END_STREAM | (END_HEADERS if end_headers else 0), stream, block)
+
+
+def post(stream, path, length):
+    """The header of a POST whose body, `length` bytes of DATA, follows."""
+    n = str(length).encode()
+    block = b"\x83\x86\x04" + bytes([len(path)]) + path + b"\x01" + bytes([len(HOST)]) + HOST + b"\x0f\x0d" + bytes([len(n)]) + n
+    return frame(HEADERS, END_HEADERS, stream, block)
 
 
 def http2(window=None):
@@ -398,6 +438,56 @@ def http2_no_window():
     s.close()
 
 
+def http2_stalled_body():
+    # The backend waits for the body, the proxy for the backend: the request
+    # is answered 504 and the connection, which did nothing wrong, stays.
+    before = metric("gw_in_flight ")
+    s = http2()
+    s.sendall(post(1, b"/v1", 100000) + frame(DATA, 0, 1, b"b" * 10))
+    started = time.time()
+    time.sleep(1)
+    held = metric("gw_in_flight ") - before
+    got, closed = frames(s, STREAM_IDLE + SLACK - 1, lambda got: (HEADERS, 1, 0) in got)
+    took = time.time() - started
+    time.sleep(0.5)
+    left = metric("gw_in_flight ") - before
+    ok = (HEADERS, 1, 0) in got and not closed and STREAM_IDLE - 0.5 <= took and held >= 1 and left <= 0
+    check("an HTTP/2 request whose body stops arriving is answered and gives up its place", ok, f"answered: {(HEADERS, 1, 0) in got} after {took:.1f}s, closed: {closed}, in flight: {held:.0f} while stalled, {left:.0f} after")
+    s.close()
+
+
+def http2_unfinished_body():
+    # Here the backend has answered, and nothing waits for anything but the
+    # proxy for the rest of the body. Only the connection can be closed.
+    stalled = lambda: metric("gw_http_connections_closed_total", 'reason="stalled"')
+    before, closed = metric("gw_in_flight "), stalled()
+    s = http2()
+    s.sendall(post(1, b"/v1?early=1", 100000) + frame(DATA, 0, 1, b"b" * 10))
+    started = time.time()
+    got, _ = frames(s, 2, lambda got: (HEADERS, 1, 0) in got)
+    time.sleep(1)
+    held = metric("gw_in_flight ") - before
+    expect_closed("an HTTP/2 request that is answered and never finished is given up", s, STREAM_IDLE + 1, started)
+    time.sleep(0.5)
+    left, counted = metric("gw_in_flight ") - before, stalled() - closed
+    check("a request given up for its body frees its place and is counted", (HEADERS, 1, 0) in got and held >= 1 and left <= 0 and counted == 1, f"answered: {(HEADERS, 1, 0) in got}, in flight: {held:.0f} while stalled, {left:.0f} after; counted: {counted:.0f}")
+
+
+def http2_slow_body():
+    # Slow is not stalled: a byte a second, for longer than the limit.
+    s, n = http2(), int(STREAM_IDLE) + 3
+    s.sendall(post(1, b"/v1", n))
+    try:
+        for i in range(n):
+            time.sleep(1)
+            s.sendall(frame(DATA, END_STREAM if i == n - 1 else 0, 1, b"b"))
+    except OSError:
+        pass
+    got, closed = frames(s, 5, lambda got: (HEADERS, 1, 0) in got)
+    check("an HTTP/2 request whose body arrives slowly is served", (HEADERS, 1, 0) in got and not closed, f"answered: {(HEADERS, 1, 0) in got}, closed: {closed}")
+    s.close()
+
+
 def http2_rapid_reset():
     def send(s):
         for i in range(5000):
@@ -427,8 +517,16 @@ def http2_too_many_streams():
     s.close()
 
 
+def attempt(probe):
+    """A probe that breaks has failed, not passed unseen."""
+    try:
+        probe()
+    except Exception as e:
+        check(probe.__name__, False, repr(e))
+
+
 def run(*probes):
-    threads = [threading.Thread(target=p) for p in probes]
+    threads = [threading.Thread(target=attempt, args=(p,)) for p in probes]
     for t in threads:
         t.start()
     for t in threads:
@@ -437,8 +535,8 @@ def run(*probes):
 
 # Those that only wait run together; those that count requests in flight or
 # fill the connection limit need the proxy to themselves.
-run(silent, silent_before_handshake, stalled_handshake, silent_after_handshake, dripped_header, idle_keepalive, busy_keepalive, http2_silent)
-for probe in (large_header, endless_header, unread_response, http2_no_window, http2_rapid_reset, http2_continuation_flood, http2_too_many_streams, handshakes_count, more_connections_than_room):
-    probe()
+run(silent, silent_before_handshake, stalled_handshake, silent_after_handshake, dripped_header, idle_keepalive, busy_keepalive, http2_silent, websocket_idle, websocket_listener, http2_slow_body)
+for probe in (large_header, endless_header, unread_response, http2_no_window, http2_stalled_body, http2_unfinished_body, http2_rapid_reset, http2_continuation_flood, http2_too_many_streams, handshakes_count, more_connections_than_room):
+    attempt(probe)
     time.sleep(0.5)
 sys.exit(1 if failed else 0)
