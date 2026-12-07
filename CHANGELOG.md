@@ -4,7 +4,7 @@ All notable changes are listed here. The project follows
 [Semantic Versioning](https://semver.org/); before 1.0, minor versions may
 break the contract or flags.
 
-## Unreleased
+## v0.4.1 (2026-12-07)
 
 Security:
 
@@ -68,6 +68,7 @@ Changed:
   connection to an HTTPS port when it is accepted, not when its TLS
   handshake is done. A handshake that fails is in
   `gw_http_connections_closed_total{reason="handshake"}`.
+- No run of the [benchmark](docs/benchmark.md) is slower than with 0.4.0.
 
 ## v0.4.0 (2026-12-06)
 
@@ -102,8 +103,8 @@ Security:
 - **An HTTP/2 connection without a request in progress is closed after an
   hour**, so the connection of a client that vanished does not stay
   forever. (These notes said here that HTTP/1.1 connections already
-  closed after 60 s between requests. They did not; the release after
-  0.4.0 closes them.)
+  closed after 60 s between requests. They did not; 0.4.1 closes them
+  after an hour.)
   `GW_H2_IDLE_SECONDS` on the proxy changes the hour; 0 means no limit.
 - A `vulnerabilities` workflow scans the Go and Rust dependencies on every
   change to them, and the latest release's images every week.
