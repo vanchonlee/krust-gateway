@@ -94,4 +94,7 @@ def frame(opcode, data, mask=b""):
 
 if __name__ == "__main__":
     threading.Thread(target=udp_echo, args=(int(sys.argv[1]),), daemon=True).start()
+    # The default backlog of 5 drops connections when many arrive at once,
+    # and the proxy's retry of a dropped SYN takes seconds.
+    ThreadingHTTPServer.request_queue_size = 1024
     ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), Echo).serve_forever()
