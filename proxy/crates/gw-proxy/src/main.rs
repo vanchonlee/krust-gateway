@@ -380,6 +380,11 @@ impl ProxyHttp for GatewayProxy {
         // a long upload is not cut off. With an HTTP/2 backend it does
         // not: the limit would end a gRPC call whose client streams for
         // longer before the backend answers, so there is none.
+        //
+        // The limit is not free: Pingora sets a timer each time it starts
+        // to wait for the backend, which measured 5 µs of CPU per request
+        // (200 to 205 at a fixed 3,000 requests a second), with its own
+        // timers and with Tokio's alike.
         if !http2 {
             o.read_timeout = self.stream_idle;
             o.write_timeout = self.stream_idle;

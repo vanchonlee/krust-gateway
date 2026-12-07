@@ -60,6 +60,10 @@ The project is pre-1.0: fixes go to the latest release only.
   going, and so its place under the in-flight limit. A `timeouts.request`
   on the HTTPRoute bounds the whole request. There is no limit per client
   address.
+- A request to an HTTP/2 backend (gRPC) that the backend never answers
+  has no limit of the proxy's own once the client has sent all of it:
+  give such routes a `timeouts.request`. The five minutes for a silent
+  backend apply to HTTP/1.1 backends.
 - The limits on connections and on requests in flight are sized by the
   proxy's memory limit. Without one the proxy allows 50,000 connections,
   as Envoy Gateway does, and has no limit on requests in flight;
