@@ -62,6 +62,18 @@
 //! - `GW_DRAIN_SECONDS`, `GW_GRACE_SECONDS`: after SIGTERM, how long new
 //!   connections are still accepted, then how long requests in flight get
 //!   once the listeners are closed; default 5 and 15 (see `shutdown`).
+//! - `GW_STREAM_IDLE_SECONDS`: how long a request may go without anything
+//!   moving in either direction; default 300, 0 means no limit.
+//! - `GW_CONNECT_SECONDS`: how long a connection to a backend may take;
+//!   default 10, 0 means no limit.
+//! - `GW_HEADERS_WITH_UNDERSCORES`: "reject" (400, the default), "drop" or
+//!   "allow" a request header with an underscore in its name.
+//! - `GW_ESCAPED_SLASHES`: what becomes of `%2F` and `%5C` in a path:
+//!   "redirect" (decoded, and the client sent to the normalized path with a
+//!   307; the default), "reject" (400), "forward" (decoded) or "keep" (left
+//!   as they are). See `gw_match::path`.
+//! - `GW_MERGE_SLASHES`: "false" leaves `//` in paths as it is; by default
+//!   it becomes `/`.
 
 mod access_log;
 mod conn;
@@ -82,6 +94,7 @@ use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
 use async_trait::async_trait;
+use gw_match::path;
 use gw_model::v1alpha1::{AppProtocol, Backend, Cert, EndpointSet, HttpRouteTable, L4RouteTable, Listener, TlsRouteTable};
 use gw_route::attempts::{Attempts, Failure};
 use gw_route::{Config, Decision, EditHeaders, EditRequest, Forward, Response, Scheme};
@@ -177,6 +190,8 @@ struct GatewayProxy {
     header_bytes: usize,
     /// What becomes of a request with an underscore in a header's name.
     underscores: sanitize::Underscores,
+    /// How request paths are normalized before routing.
+    paths: path::Options,
     /// See [`STREAM_IDLE_TIMEOUT`]; None for no limit.
     stream_idle: Option<Duration>,
     /// See [`CONNECT_TIMEOUT`]; None for no limit.
@@ -310,6 +325,19 @@ impl ProxyHttp for GatewayProxy {
         if !sanitize::underscores(session.req_header_mut(), self.underscores) {
             respond(session, Response::status(http::StatusCode::BAD_REQUEST)).await?;
             return Ok(true);
+        }
+        match sanitize::path(session.req_header_mut(), self.paths) {
+            sanitize::Path::Go => {}
+            sanitize::Path::Redirect(location) => {
+                let mut r = Response::status(http::StatusCode::TEMPORARY_REDIRECT);
+                r.headers.push((http::header::LOCATION, location));
+                respond(session, r).await?;
+                return Ok(true);
+            }
+            sanitize::Path::Refuse => {
+                respond(session, Response::status(http::StatusCode::BAD_REQUEST)).await?;
+                return Ok(true);
+            }
         }
         let client = session.client_addr().and_then(|a| a.as_inet()).map(|a| a.ip());
         sanitize::request(session.req_header_mut(), client, self.scheme == Scheme::Https);
@@ -806,6 +834,12 @@ fn main() {
     let underscores = env("GW_HEADERS_WITH_UNDERSCORES").map_or(sanitize::Underscores::Reject, |v| {
         sanitize::Underscores::parse(&v).expect("GW_HEADERS_WITH_UNDERSCORES must be reject, drop or allow")
     });
+    let paths = path::Options {
+        escaped_slashes: env("GW_ESCAPED_SLASHES").map_or(path::EscapedSlashes::Redirect, |v| {
+            path::EscapedSlashes::parse(&v).expect("GW_ESCAPED_SLASHES must be redirect, reject, forward or keep")
+        }),
+        merge_slashes: env("GW_MERGE_SLASHES").is_none_or(|v| v != "false"),
+    };
     if access_log {
         access_log::start();
     }
@@ -861,6 +895,7 @@ fn main() {
                 send_timeout: (!send.is_zero()).then_some(send),
                 header_bytes: limits.header_bytes,
                 underscores,
+                paths,
                 stream_idle: (!stream_idle.is_zero()).then_some(stream_idle),
                 connect_timeout: (!connect.is_zero()).then_some(connect),
                 protocols: METRICS.protocols(port),

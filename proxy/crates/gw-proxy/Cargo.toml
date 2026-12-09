@@ -13,6 +13,7 @@ async-trait.workspace = true
 bytes.workspace = true
 env_logger.workspace = true
 fastrand.workspace = true
+gw-match.workspace = true
 gw-model.workspace = true
 gw-route.workspace = true
 gw-xds-client.workspace = true

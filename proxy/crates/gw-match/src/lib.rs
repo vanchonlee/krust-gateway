@@ -22,6 +22,8 @@ use http::request::Parts;
 use http::{HeaderMap, Method};
 use regex::Regex;
 
+pub mod path;
+
 /// Every route table of one proxy, indexed for lookup. Each rule carries a
 /// `T` built from it once, when the router is built.
 #[derive(Debug)]
