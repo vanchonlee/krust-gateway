@@ -77,6 +77,19 @@ every request, which alone measured 5 µs of CPU per request, and
 lower: 47 MiB after the first six runs against 59, and 73 MiB with 1,000
 routes against 104.
 
+0.6.0, which normalizes request paths as Envoy Gateway does, was measured
+the same way on 2026-12-09, next to 0.5.0's published images measured the
+same day, and is not in the table either. Its requests a second are within
+about 2% of 0.5.0's in every run (HTTP with keep-alive 17,749 against
+17,696, at 112 µs of CPU per request against 113; HTTPS 15,335 against
+15,553; a new connection per request 9,720 against 9,700; gRPC 8,544
+against 8,471), and so is its memory: 56 MiB after the first six runs
+against 59, and 86 MiB with 1,000 routes for both. 1 MiB uploads took
+2,401 µs of CPU each against 2,248, at about the same rate; the path is
+looked at once per request, before any of the body. That day 0.5.0 took
+12 MiB more after the first six runs than on 2026-12-07: memory moved
+more between the two days than between the two versions.
+
 | | krust-gateway 0.4.0 | krust-gateway 0.2.3 | krust-gateway 0.2.2 | Envoy Gateway v1.10.0 |
 |---|---|---|---|---|
 | **HTTP, keep-alive, max rate** | | | | |

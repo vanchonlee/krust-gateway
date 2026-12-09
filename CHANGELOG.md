@@ -4,6 +4,44 @@ All notable changes are listed here. The project follows
 [Semantic Versioning](https://semver.org/); before 1.0, minor versions may
 break the contract or flags.
 
+## v0.6.0 (2026-12-09)
+
+Upgrading: Helm does not upgrade CRDs. Apply `charts/krust-gateway/crds`
+before setting `path` in a GatewayParameters; an older CRD drops the
+field without a word.
+
+Security:
+
+- **A request could reach a path on the backend that its route did not
+  allow.** The proxy resolved `.` and `..` path segments before routing
+  but left `%2F` and `%5C` (an escaped `/` and `\`) as they were. A
+  request for `/public/..%2Fadmin` was therefore routed by an HTTPRoute
+  for the prefix `/public`, while a backend that decodes the escape
+  before it resolves dot segments, as nginx does, served `/admin`; `%5C`
+  did the same with backends that read `\` as a separator. Such a request
+  is now answered 307 with the normalized path as its `Location`
+  (`/admin`), so that it is routed by that path like any other request,
+  and a gRPC request, whose client does not follow redirects, is answered
+  400. This is Envoy Gateway's default, `UnescapeAndRedirect`; a
+  GatewayParameters' `path.escapedSlashesAction` chooses another (below).
+- **The rest of the path is normalized as Envoy Gateway does, before
+  routing**: escaped unreserved characters are decoded (`/%61dmin` is
+  `/admin`), a `\` is a `/`, `..;x` and `.;x` are dot segments, as some
+  Java servers take them, and repeated slashes are merged. Other escapes
+  reach the backend as they came, decoded nowhere. A redirect never sends
+  a client to another host: a normalized path that starts with `//` is
+  answered 400.
+
+Added:
+
+- **`path` in GatewayParameters**, with Envoy Gateway's names and values
+  (ClientTrafficPolicy `spec.path`): `escapedSlashesAction` is
+  `UnescapeAndRedirect` (the default), `RejectRequest` (400),
+  `UnescapeAndForward` (route the decoded path) or `KeepUnchanged` (as
+  before, for backends that need `%2F` kept as data), and
+  `disableMergeSlashes: true` keeps repeated slashes. The controller passes
+  them to the proxy as `GW_ESCAPED_SLASHES` and `GW_MERGE_SLASHES`.
+
 ## v0.5.0 (2026-12-07)
 
 Where the proxy had no limit, or Pingora's, the defaults below are the ones
