@@ -227,6 +227,7 @@ func (r *Reconciler) provision(ctx context.Context, gw *gwv1.Gateway, listeners 
 				Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
 			},
 		}
+		c.Env = append(c.Env, settings.pathEnv()...)
 		for _, l := range listeners {
 			p := int32(l.Port)
 			c.Ports = append(c.Ports, corev1.ContainerPort{Name: portName(p), ContainerPort: p, Protocol: portProtocol(l)})

@@ -978,6 +978,29 @@ spec:
                   type: string
                 description: NodeSelector of proxy pods. Replaces the controller's.
                 type: object
+              path:
+                description: |-
+                  Path is how the proxies normalize the path of a request before they
+                  route it. The defaults, and the names, are Envoy Gateway's
+                  (ClientTrafficPolicy spec.path).
+                properties:
+                  disableMergeSlashes:
+                    description: |-
+                      DisableMergeSlashes leaves repeated slashes in paths as they are. By
+                      default `//` becomes `/` before routing.
+                    type: boolean
+                  escapedSlashesAction:
+                    description: |-
+                      EscapedSlashesAction is what becomes of a request with %2F, %2f, %5C
+                      or %5c (an escaped `/` or `\`) in its path. Default
+                      UnescapeAndRedirect.
+                    enum:
+                    - KeepUnchanged
+                    - RejectRequest
+                    - UnescapeAndForward
+                    - UnescapeAndRedirect
+                    type: string
+                type: object
               priorityClassName:
                 description: PriorityClassName of proxy pods.
                 type: string

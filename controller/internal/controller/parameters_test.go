@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"maps"
 	"testing"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -131,12 +132,69 @@ func TestProxyServiceFollowsTheParameters(t *testing.T) {
 		t.Errorf("node port %d, want 31080 kept", svc.Spec.Ports[0].NodePort)
 	}
 
+	// No path settings: the proxy's defaults, without a variable for them.
+	for _, name := range []string{"GW_ESCAPED_SLASHES", "GW_MERGE_SLASHES"} {
+		if v, ok := env(dep.Spec.Template.Spec.Containers[0], name); ok {
+			t.Errorf("%s=%q without path settings", name, v)
+		}
+	}
+
 	// Back to ClusterIP: no node port, traffic policy or load balancer class.
 	if _, svc, err = r.provision(ctx, gw, listeners, nil, r.defaultSettings()); err != nil {
 		t.Fatal(err)
 	}
 	if svc.Spec.Type != corev1.ServiceTypeClusterIP || svc.Spec.Ports[0].NodePort != 0 || svc.Spec.ExternalTrafficPolicy != "" || svc.Spec.LoadBalancerClass != nil {
 		t.Errorf("cluster IP service %+v", svc.Spec)
+	}
+}
+
+func TestPathSettingsReachTheProxy(t *testing.T) {
+	r := &Reconciler{}
+	keep, forward := paramsv1.EscapedSlashesKeepUnchanged, paramsv1.EscapedSlashesUnescapeAndForward
+	for _, c := range []struct {
+		class, gateway *paramsv1.PathSettings
+		want           map[string]string
+	}{
+		{nil, nil, map[string]string{}},
+		{&paramsv1.PathSettings{EscapedSlashesAction: &keep}, nil, map[string]string{"GW_ESCAPED_SLASHES": "keep"}},
+		// Field by field: the Gateway's action, the class's slashes.
+		{&paramsv1.PathSettings{EscapedSlashesAction: &keep, DisableMergeSlashes: ptr(true)},
+			&paramsv1.PathSettings{EscapedSlashesAction: &forward},
+			map[string]string{"GW_ESCAPED_SLASHES": "forward", "GW_MERGE_SLASHES": "false"}},
+		{nil, &paramsv1.PathSettings{DisableMergeSlashes: ptr(false)}, map[string]string{"GW_MERGE_SLASHES": "true"}},
+	} {
+		s := r.defaultSettings()
+		s.apply(&paramsv1.GatewayParametersSpec{Path: c.class})
+		s.apply(&paramsv1.GatewayParametersSpec{Path: c.gateway})
+		got := map[string]string{}
+		for _, e := range s.pathEnv() {
+			got[e.Name] = e.Value
+		}
+		if !maps.Equal(got, c.want) {
+			t.Errorf("class %+v, gateway %+v: env %v, want %v", c.class, c.gateway, got, c.want)
+		}
+	}
+
+	// On the proxy container.
+	scheme := runtime.NewScheme()
+	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := gwv1.Install(scheme); err != nil {
+		t.Fatal(err)
+	}
+	gw := &gwv1.Gateway{ObjectMeta: metav1.ObjectMeta{Namespace: "web", Name: "edge", UID: "uid-1"}}
+	r = &Reconciler{Client: fake.NewClientBuilder().WithScheme(scheme).Build(), ProxyImage: "proxy:test"}
+	s := r.defaultSettings()
+	reject := paramsv1.EscapedSlashesRejectRequest
+	s.apply(&paramsv1.GatewayParametersSpec{Path: &paramsv1.PathSettings{EscapedSlashesAction: &reject}})
+	listeners := []*gwv1alpha1.Listener{{Name: "http", Port: 80, Protocol: gwv1alpha1.Protocol_PROTOCOL_HTTP}}
+	dep, _, err := r.provision(context.Background(), gw, listeners, nil, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := env(dep.Spec.Template.Spec.Containers[0], "GW_ESCAPED_SLASHES"); v != "reject" {
+		t.Errorf("GW_ESCAPED_SLASHES=%q, want reject", v)
 	}
 }
 

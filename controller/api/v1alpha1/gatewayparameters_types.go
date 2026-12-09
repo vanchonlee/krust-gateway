@@ -68,7 +68,57 @@ type GatewayParametersSpec struct {
 	//
 	// +optional
 	Service *ProxyService `json:"service,omitempty"`
+
+	// Path is how the proxies normalize the path of a request before they
+	// route it. The defaults, and the names, are Envoy Gateway's
+	// (ClientTrafficPolicy spec.path).
+	//
+	// +optional
+	Path *PathSettings `json:"path,omitempty"`
 }
+
+// PathSettings is how the proxies normalize request paths. Whatever is
+// set, `.` and `..` segments are resolved and escaped unreserved characters
+// decoded before routing, and the backend gets the path that was routed.
+type PathSettings struct {
+	// EscapedSlashesAction is what becomes of a request with %2F, %2f, %5C
+	// or %5c (an escaped `/` or `\`) in its path. Default
+	// UnescapeAndRedirect.
+	//
+	// +optional
+	EscapedSlashesAction *PathEscapedSlashAction `json:"escapedSlashesAction,omitempty"`
+
+	// DisableMergeSlashes leaves repeated slashes in paths as they are. By
+	// default `//` becomes `/` before routing.
+	//
+	// +optional
+	DisableMergeSlashes *bool `json:"disableMergeSlashes,omitempty"`
+}
+
+// PathEscapedSlashAction is what becomes of a request with an escaped
+// slash or backslash in its path.
+//
+// +kubebuilder:validation:Enum=KeepUnchanged;RejectRequest;UnescapeAndForward;UnescapeAndRedirect
+type PathEscapedSlashAction string
+
+const (
+	// EscapedSlashesKeepUnchanged leaves the escapes as they are. A route
+	// for `/public` then takes `/public/..%2Fadmin`, which a backend that
+	// decodes the escape first, as nginx does, serves as `/admin`. Only for
+	// backends that need `%2F` kept and read it as data.
+	EscapedSlashesKeepUnchanged PathEscapedSlashAction = "KeepUnchanged"
+	// EscapedSlashesRejectRequest answers 400.
+	EscapedSlashesRejectRequest PathEscapedSlashAction = "RejectRequest"
+	// EscapedSlashesUnescapeAndRedirect decodes them and answers 307 with
+	// the normalized path, so that the client asks again for a path that
+	// the gateway and the backend read the same way. A gRPC request, whose
+	// client does not follow redirects, is answered 400. The default.
+	EscapedSlashesUnescapeAndRedirect PathEscapedSlashAction = "UnescapeAndRedirect"
+	// EscapedSlashesUnescapeAndForward decodes them and routes the
+	// normalized path. Not where something in front of the gateway allows
+	// or denies requests by path: it still reads the escapes.
+	EscapedSlashesUnescapeAndForward PathEscapedSlashAction = "UnescapeAndForward"
+)
 
 // ProxyService is how the proxies are exposed.
 type ProxyService struct {

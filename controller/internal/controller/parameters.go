@@ -3,6 +3,7 @@ package controller
 import (
 	"fmt"
 	"maps"
+	"strconv"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -25,6 +26,30 @@ type proxySettings struct {
 	serviceAnnotations    map[string]string
 	externalTrafficPolicy corev1.ServiceExternalTrafficPolicy
 	loadBalancerClass     *string
+
+	// Unset: the proxy's defaults.
+	escapedSlashes      paramsv1.PathEscapedSlashAction
+	disableMergeSlashes *bool
+}
+
+// escapedSlashesWords are GW_ESCAPED_SLASHES for each action.
+var escapedSlashesWords = map[paramsv1.PathEscapedSlashAction]string{
+	paramsv1.EscapedSlashesKeepUnchanged:       "keep",
+	paramsv1.EscapedSlashesRejectRequest:       "reject",
+	paramsv1.EscapedSlashesUnescapeAndRedirect: "redirect",
+	paramsv1.EscapedSlashesUnescapeAndForward:  "forward",
+}
+
+// pathEnv tells the proxy how to normalize paths, where parameters say.
+func (s *proxySettings) pathEnv() []corev1.EnvVar {
+	var env []corev1.EnvVar
+	if word, ok := escapedSlashesWords[s.escapedSlashes]; ok {
+		env = append(env, corev1.EnvVar{Name: "GW_ESCAPED_SLASHES", Value: word})
+	}
+	if s.disableMergeSlashes != nil {
+		env = append(env, corev1.EnvVar{Name: "GW_MERGE_SLASHES", Value: strconv.FormatBool(!*s.disableMergeSlashes)})
+	}
+	return env
 }
 
 // defaultSettings are the controller's flags.
@@ -76,6 +101,14 @@ func (s *proxySettings) apply(p *paramsv1.GatewayParametersSpec) {
 		}
 		if svc.LoadBalancerClass != nil {
 			s.loadBalancerClass = svc.LoadBalancerClass
+		}
+	}
+	if path := p.Path; path != nil {
+		if path.EscapedSlashesAction != nil {
+			s.escapedSlashes = *path.EscapedSlashesAction
+		}
+		if path.DisableMergeSlashes != nil {
+			s.disableMergeSlashes = path.DisableMergeSlashes
 		}
 	}
 }

@@ -22,8 +22,14 @@ The project is pre-1.0: fixes go to the latest release only.
   (and let through unverified only in its `AllowInsecureFallback` mode).
 - Backends: with a BackendTLSPolicy the certificate chain and the name are
   always verified; there is no option to skip that.
-- Requests: `.` and `..` path segments are resolved before routing;
-  requests with conflicting `Content-Length` or malformed
+- Requests: the path is normalized before routing, as Envoy Gateway does
+  by default, and the backend gets the normalized path: `.` and `..`
+  segments are resolved, escaped unreserved characters decoded and
+  repeated slashes merged, and a path with an escaped slash or backslash
+  (`%2F`, `%5C`) is answered with a redirect (307) to the normalized
+  path, or 400 for gRPC, so that a route and its backend never read one
+  path two ways (a GatewayParameters' `path` can relax this for backends
+  that need `%2F` kept); requests with conflicting `Content-Length` or malformed
   `Transfer-Encoding` are refused; headers a client names in `Connection`
   are removed before a route's filters run; the client's address is added
   to `X-Forwarded-For` and `X-Forwarded-Proto` is set, so a client cannot

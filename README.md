@@ -56,8 +56,8 @@ proxy Deployment per Gateway (Rust, Pingora) applies it, without restarts.
   serving while it leaves the endpoints, then drains. Two controller
   replicas with leader election; followers keep serving xDS.
 - **Per-Gateway settings.** `GatewayParameters` (`gateway.krust.io`) sets
-  replicas, resources, scheduling and the Service type, per GatewayClass or
-  per Gateway.
+  replicas, resources, scheduling, the Service type and how request paths
+  are normalized, per GatewayClass or per Gateway.
 - **Secured control plane.** xDS runs over TLS and each proxy proves its
   identity with a projected ServiceAccount token, so it only ever gets its
   own Gateway's config ([xDS security](#xds-security)).
@@ -144,7 +144,7 @@ and `PROXY_IMAGE` make it use given images instead. It only ever uses
 | BackendTLSPolicy | CA bundles or system roots, hostname or subjectAltName checks, conflicts, status. |
 | Proxy | Prometheus metrics ([the list](docs/metrics.md)), JSON access log, an `X-Request-Id` on every request (in the access log as `request_id`), in-flight limit sized from the container's memory, and limits on client connections: how many, how long without a request, how slow, how large a header ([what is in place](SECURITY.md#what-is-in-place)). |
 | Availability | 2 proxies per Gateway by default, rolled out surge-first, spread over nodes and zones, with a PodDisruptionBudget; a stopping proxy drains instead of refusing connections. Controller replicas with leader election, all serving xDS. |
-| Per-Gateway settings | `GatewayParameters` (`gateway.krust.io`): proxy replicas, resources, placement and Service type; see [Configuration](#per-gateway-gatewayparameters). |
+| Per-Gateway settings | `GatewayParameters` (`gateway.krust.io`): proxy replicas, resources, placement, Service type and path normalization; see [Configuration](#per-gateway-gatewayparameters). |
 | Not yet | ExternalAuth (rules using it answer 500), session persistence, GatewayListenerFilters, address routability, ClusterTrustBundle. |
 
 Per-feature detail and where each piece lives: [docs/conformance.md](docs/conformance.md).
@@ -239,6 +239,9 @@ spec:
     type: LoadBalancer            # ClusterIP (default), NodePort, LoadBalancer
     externalTrafficPolicy: Local  # keeps client addresses
     annotations: {service.beta.kubernetes.io/aws-load-balancer-type: nlb}
+  path:
+    escapedSlashesAction: UnescapeAndRedirect  # the default; see below
+    disableMergeSlashes: false
 ---
 apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway
@@ -256,6 +259,18 @@ GatewayClass, whose Gateways are then not handled. A Gateway with invalid
 parameters keeps being served with its proxies' last settings, so a typo
 does not take its traffic down. Helm installs the CRD with the chart but
 does not upgrade it: apply `charts/krust-gateway/crds` after an upgrade.
+
+`path` is how the proxies normalize a request's path before routing it,
+with Envoy Gateway's names and defaults. `.` and `..` segments are always
+resolved and escaped unreserved characters (`%61`) decoded; repeated
+slashes are merged unless `disableMergeSlashes` is true. A path with an
+escaped slash or backslash (`%2F`, `%5C`) is answered 307 with the
+normalized path (`UnescapeAndRedirect`), so that a route for `/public`
+cannot hand `/public/..%2Fadmin` to a backend that reads it as `/admin`;
+gRPC requests are answered 400 instead. `RejectRequest` answers 400 to
+all, `UnescapeAndForward` routes the decoded path, and `KeepUnchanged`
+leaves the escapes alone, for backends that need `%2F` kept as data, at
+the cost of that protection.
 
 The proxy is configured by the controller through `GW_*` environment
 variables, documented at the top of `proxy/crates/gw-proxy/src/main.rs`.
