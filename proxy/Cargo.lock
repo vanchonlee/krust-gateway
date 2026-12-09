@@ -886,6 +886,7 @@ dependencies = [
  "bytes",
  "env_logger",
  "fastrand",
+ "gw-match",
  "gw-model",
  "gw-route",
  "gw-xds-client",

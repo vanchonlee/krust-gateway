@@ -61,6 +61,19 @@ check "dot segments resolved before routing: /old/../v1 is /v1" "GET /internal/u
   "$(curl -s --path-as-is -H 'host: api.example.com' 'localhost:8080/old/../v1/users?id=7')"
 check "encoded dot segments too" "GET /internal/users" \
   "$(curl -s --path-as-is -H 'host: api.example.com' 'localhost:8080/old/%2e%2E/v1/users')"
+check "repeated slashes merged before routing" "GET /internal/users?id=7" \
+  "$(curl -s --path-as-is -H 'host: api.example.com' 'localhost:8080//v1//users?id=7')"
+check "escaped unreserved characters decoded before routing, other escapes kept" "GET /internal/a%20b" \
+  "$(curl -s --path-as-is -H 'host: api.example.com' 'localhost:8080/%76%31/a%20b')"
+check "an escaped slash: 307 to the normalized path, backend not reached" "307 location: /v1/users?id=7 absent" \
+  "$(curl -s -D - --path-as-is -H 'host: api.example.com' 'localhost:8080/old/..%2Fv1/users?id=7' | tr -d '\r' | tr 'A-Z' 'a-z' \
+     | awk '/^http\//{c=$2} /^location:/{l=$0} /x-served-by/{s=1} END{print c, l, (s ? "present" : "absent")}')"
+check "an escaped backslash too" "307 location: /v1/users" \
+  "$(curl -s -D - -o /dev/null --path-as-is -H 'host: api.example.com' 'localhost:8080/old/..%5cv1/users' | tr -d '\r' | tr 'A-Z' 'a-z' \
+     | awk '/^http\//{c=$2} /^location:/{l=$0} END{print c, l}')"
+check "an escaped slash in a gRPC request: 400, gRPC clients do not follow redirects" "400" \
+  "$(curl -s -o /dev/null -w '%{http_code}' --path-as-is --http2-prior-knowledge -H 'host: api.example.com' \
+     -H 'content-type: application/grpc' -X POST 'localhost:8080/old/..%2Fv1/users')"
 check "a header the route sets survives the client naming it in Connection" "x-gateway: krust" \
   "$(curl -s -H 'host: api.example.com' -H 'connection: close, x-gateway' -H 'x-gateway: client' localhost:8080/v1)"
 check "x-forwarded-for: the client's address, after what the request carried" "x-forwarded-for: 203.0.113.9, 127.0.0.1" \

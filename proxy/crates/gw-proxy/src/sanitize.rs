@@ -9,8 +9,9 @@ use std::hash::{BuildHasher, Hasher};
 use std::io::Write;
 use std::net::IpAddr;
 
+use gw_match::path::{self, Normalized};
 use http::Uri;
-use http::header::{CONNECTION, HeaderName, HeaderValue};
+use http::header::{CONNECTION, CONTENT_TYPE, HeaderName, HeaderValue};
 use http::uri::PathAndQuery;
 use pingora::http::RequestHeader;
 
@@ -18,15 +19,57 @@ const X_FORWARDED_FOR: &str = "x-forwarded-for";
 const X_FORWARDED_PROTO: &str = "x-forwarded-proto";
 pub const X_REQUEST_ID: &str = "x-request-id";
 
-/// Prepares a request for routing. `client` is the address the connection
-/// came from and `https` whether the listener terminated TLS.
+/// Prepares a request for routing, once [`path`] let it go on. `client` is
+/// the address the connection came from and `https` whether the listener
+/// terminated TLS.
 pub fn request(req: &mut RequestHeader, client: Option<IpAddr>, https: bool) {
     drop_nominated_headers(req);
-    if let Some(uri) = normalized(&req.uri) {
-        req.set_uri(uri);
-    }
     forwarded(req, client, https);
     request_id(req);
+}
+
+/// What becomes of a request once its path is normalized.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Path {
+    /// Route it, with the normalized path.
+    Go,
+    /// Answer 307 with this Location: the normalized path and the query.
+    Redirect(HeaderValue),
+    /// Answer 400.
+    Refuse,
+}
+
+/// Normalizes the request's path before anything reads it, so that routing
+/// and the backend see the same one (see `gw_match::path`). gRPC clients do
+/// not follow redirects, so a gRPC request that would be redirected is
+/// refused, as Envoy does.
+pub fn path(req: &mut RequestHeader, options: path::Options) -> Path {
+    match path::normalize(req.uri.path(), options) {
+        Normalized::Unchanged => Path::Go,
+        Normalized::Reject => Path::Refuse,
+        Normalized::Changed(path) => match with_path(&req.uri, &path) {
+            Some(uri) => {
+                req.set_uri(uri);
+                Path::Go
+            }
+            // Not a URI any more: rather no request than one routed by a
+            // path the backend reads differently.
+            None => Path::Refuse,
+        },
+        Normalized::Redirect(path) => {
+            let grpc = req.headers.get(CONTENT_TYPE).is_some_and(|t| t.as_bytes().starts_with(b"application/grpc"));
+            let location = match req.uri.query() {
+                Some(q) => format!("{path}?{q}"),
+                None => path,
+            };
+            // A Location starting with `//` names another host. The path
+            // has no `\` left, but may keep `//` when slashes are not merged.
+            match HeaderValue::from_str(&location) {
+                Ok(location) if !grpc && !location.as_bytes().starts_with(b"//") => Path::Redirect(location),
+                _ => Path::Refuse,
+            }
+        }
+    }
 }
 
 /// What becomes of a request with an underscore in the name of a header.
@@ -220,65 +263,15 @@ fn drop_nominated_headers(req: &mut RequestHeader) {
     }
 }
 
-/// The URI with `.` and `..` segments resolved in its path, None when there
-/// are none.
-///
-/// Routes match on the path as it is written, and backends usually resolve
-/// dot segments: without this, `/public/../admin` would match a rule for
-/// `/public` and reach the backend's `/admin`. `%2e` counts as a dot, as it
-/// does for backends that decode before they resolve. Empty segments and
-/// encoded slashes are left alone.
-fn normalized(uri: &Uri) -> Option<Uri> {
-    let path = normalized_path(uri.path())?;
+/// The URI with another path, its authority and query kept.
+fn with_path(uri: &Uri, path: &str) -> Option<Uri> {
     let path_and_query = match uri.query() {
         Some(q) => format!("{path}?{q}"),
-        None => path,
+        None => path.to_string(),
     };
     let mut parts = uri.clone().into_parts();
     parts.path_and_query = Some(PathAndQuery::try_from(path_and_query).ok()?);
     Uri::from_parts(parts).ok()
-}
-
-/// 1 for a `.` segment, 2 for `..`, with any dot written as `%2e`.
-fn dots(segment: &str) -> Option<usize> {
-    let mut rest = segment.as_bytes();
-    let mut n = 0;
-    while !rest.is_empty() {
-        rest = match rest {
-            [b'.', rest @ ..] => rest,
-            [b'%', b'2', b'e' | b'E', rest @ ..] => rest,
-            _ => return None,
-        };
-        n += 1;
-    }
-    (1..=2).contains(&n).then_some(n)
-}
-
-fn normalized_path(path: &str) -> Option<String> {
-    let segments = path.strip_prefix('/')?.split('/');
-    if !segments.clone().any(|s| dots(s).is_some()) {
-        return None;
-    }
-    let mut out = Vec::new();
-    let mut directory = false;
-    for s in segments {
-        // A dot segment at the end names a directory: "/a/b/.." is "/a/".
-        directory = match dots(s) {
-            Some(1) => true,
-            Some(_) => {
-                out.pop();
-                true
-            }
-            None => {
-                out.push(s);
-                false
-            }
-        };
-    }
-    if directory {
-        out.push("");
-    }
-    Some(format!("/{}", out.join("/")))
 }
 
 #[cfg(test)]
@@ -402,38 +395,47 @@ mod tests {
         assert_eq!(&uuid(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef), b"01234567-89ab-4def-8123-456789abcdef");
     }
 
+    fn get(target: &str) -> RequestHeader {
+        RequestHeader::build("GET", target.as_bytes(), None).unwrap()
+    }
+
     #[test]
-    fn resolves_dot_segments() {
-        for (path, want) in [
-            ("/a/b/../c", "/a/c"),
-            ("/a/./b", "/a/b"),
-            ("/public/../admin", "/admin"),
-            ("/v1/../../etc/passwd", "/etc/passwd"),
-            ("/..", "/"),
-            ("/a/..", "/"),
-            ("/a/b/..", "/a/"),
-            ("/a/b/.", "/a/b/"),
-            ("/a//../b", "/a/b"),
-            ("/a/%2e%2E/b", "/b"),
-            ("/a/.%2e/b", "/b"),
-            ("/a/%2e/b", "/a/b"),
+    fn routes_the_normalized_path_with_the_query() {
+        let o = path::Options::default();
+        for (target, want) in [
+            ("/a/../b?x=../y", "/b?x=../y"),
+            // Pingora keeps only the path of an absolute-form target in the
+            // URI; routing goes by Host.
+            ("http://example.com/a/../b?x=1", "/b?x=1"),
+            ("//%61dmin", "/admin"),
+            ("/a/b?x=../y", "/a/b?x=../y"),
         ] {
-            assert_eq!(normalized_path(path).as_deref(), Some(want), "{path}");
+            let mut r = get(target);
+            assert_eq!(path(&mut r, o), Path::Go, "{target}");
+            assert_eq!(r.uri.to_string(), want, "{target}");
         }
     }
 
     #[test]
-    fn leaves_other_paths_alone() {
-        for path in ["/", "/a/b", "/a//b", "/a/...", "/a/.b", "/a/b..", "/a/%2f../b", "/a/%2e%2e%2e", "*", ""] {
-            assert_eq!(normalized_path(path), None, "{path}");
-        }
-    }
+    fn redirects_escaped_slashes_unless_the_client_speaks_grpc() {
+        let o = path::Options::default();
+        let mut r = get("/public/..%2Fadmin?x=1");
+        assert_eq!(path(&mut r, o), Path::Redirect(HeaderValue::from_static("/admin?x=1")));
+        // The request itself is left as it came: it is not routed.
+        assert_eq!(r.uri.path(), "/public/..%2Fadmin");
 
-    #[test]
-    fn keeps_the_query_and_the_authority() {
-        let uri = |s: &str| normalized(&s.parse().unwrap()).map(|u| u.to_string());
-        assert_eq!(uri("/a/../b?x=../y").as_deref(), Some("/b?x=../y"));
-        assert_eq!(uri("http://example.com/a/../b?x=1").as_deref(), Some("http://example.com/b?x=1"));
-        assert_eq!(uri("/a/b?x=../y"), None);
+        let mut r = get("/pkg.Service/..%2FMethod");
+        r.insert_header(CONTENT_TYPE, "application/grpc+proto").unwrap();
+        assert_eq!(path(&mut r, o), Path::Refuse);
+
+        let reject = path::Options { escaped_slashes: path::EscapedSlashes::Reject, ..o };
+        assert_eq!(path(&mut get("/a%2Fb"), reject), Path::Refuse);
+
+        // Never a redirect to another host, whatever the path keeps.
+        let unmerged = path::Options { merge_slashes: false, ..o };
+        for target in ["//evil.example/..%2Fx", "//evil.example%2Fx", "/%2Fevil.example/x", "/%5Cevil.example/x"] {
+            assert_eq!(path(&mut get(target), unmerged), Path::Refuse, "{target}");
+        }
+        assert_eq!(path(&mut get("//evil.example%2Fx"), o), Path::Redirect(HeaderValue::from_static("/evil.example/x")));
     }
 }
