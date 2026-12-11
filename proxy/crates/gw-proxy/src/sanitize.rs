@@ -10,10 +10,11 @@ use std::io::Write;
 use std::net::IpAddr;
 
 use gw_match::path::{self, Normalized};
-use http::Uri;
 use http::header::{CONNECTION, CONTENT_TYPE, HeaderName, HeaderValue};
 use http::uri::PathAndQuery;
+use http::{Method, Uri};
 use pingora::http::RequestHeader;
+use pingora::http::authority::{RawTargetAuthority, raw_target_authority};
 
 const X_FORWARDED_FOR: &str = "x-forwarded-for";
 const X_FORWARDED_PROTO: &str = "x-forwarded-proto";
@@ -43,7 +44,12 @@ pub enum Path {
 /// and the backend see the same one (see `gw_match::path`). gRPC clients do
 /// not follow redirects, so a gRPC request that would be redirected is
 /// refused, as Envoy does.
+///
+/// Only a request target that is a path is routed (see [`origin_form`]).
 pub fn path(req: &mut RequestHeader, options: path::Options) -> Path {
+    if !origin_form(req) {
+        return Path::Refuse;
+    }
     match path::normalize(req.uri.path(), options) {
         Normalized::Unchanged => Path::Go,
         Normalized::Reject => Path::Refuse,
@@ -70,6 +76,36 @@ pub fn path(req: &mut RequestHeader, options: path::Options) -> Path {
             }
         }
     }
+}
+
+/// Makes the request target one the backend reads as the path that is
+/// routed; false when it cannot be, and the request is to be refused.
+///
+/// For a target that is not a path, Pingora routes by `/` but sends the
+/// target on as it came. A backend may read a path into it: Go's net/http
+/// serves `GET x:/admin` as `/admin`, past a route that keeps `/admin` away.
+/// So the only targets let through are a path (origin-form), `*` for
+/// OPTIONS, and an `http` or `https` URL (absolute-form, which clients send
+/// to proxies), whose path and query Pingora keeps in the URI and which goes
+/// on in origin-form, as Envoy sends it. RFC 9112 section 3.2 allows nothing
+/// else outside CONNECT, which is not served.
+fn origin_form(req: &mut RequestHeader) -> bool {
+    let target = req.raw_path();
+    if target.first() == Some(&b'/') {
+        return true;
+    }
+    if target == b"*" {
+        return req.method == Method::OPTIONS;
+    }
+    let url = matches!(raw_target_authority(target),
+        RawTargetAuthority::Absolute { scheme, .. } if scheme.eq_ignore_ascii_case(b"http") || scheme.eq_ignore_ascii_case(b"https"));
+    if url {
+        // Pingora has checked the authority against Host; the URI holds the
+        // path and query alone, and setting it drops the target as it came.
+        let uri = req.uri.clone();
+        req.set_uri(uri);
+    }
+    url
 }
 
 /// What becomes of a request with an underscore in the name of a header.
@@ -414,6 +450,35 @@ mod tests {
             assert_eq!(path(&mut r, o), Path::Go, "{target}");
             assert_eq!(r.uri.to_string(), want, "{target}");
         }
+    }
+
+    #[test]
+    fn routes_only_a_request_target_that_is_a_path() {
+        let o = path::Options::default();
+        // Neither a path nor an http(s) URL: Pingora would send these on as
+        // they came, and routes most of them by "/".
+        for target in ["x:/admin", "x:/admin?a=b", "foo:bar", "admin", "myproto://example.com/admin", "ws://example.com/a", "?a=b", "*"] {
+            let mut r = get(target);
+            assert_eq!(path(&mut r, o), Path::Refuse, "{target}");
+        }
+        assert_eq!(get("x:/admin").uri.path(), "/");
+
+        // A path goes on as it came.
+        let mut r = get("/a/b?x=1");
+        assert_eq!(path(&mut r, o), Path::Go);
+        assert_eq!(r.raw_path(), b"/a/b?x=1");
+
+        // An http(s) URL goes on in origin-form, with the path it is routed by.
+        for (target, want) in [("http://example.com/a/b?x=1", &b"/a/b?x=1"[..]), ("HTTPS://example.com", b"/"), ("http://example.com/a/../b", b"/b")] {
+            let mut r = get(target);
+            assert_eq!(path(&mut r, o), Path::Go, "{target}");
+            assert_eq!(r.raw_path(), want, "{target}");
+        }
+
+        // `*` is for OPTIONS.
+        let mut r = RequestHeader::build("OPTIONS", b"*", None).unwrap();
+        assert_eq!(path(&mut r, o), Path::Go);
+        assert_eq!(r.raw_path(), b"*");
     }
 
     #[test]
