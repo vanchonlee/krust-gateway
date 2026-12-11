@@ -29,7 +29,9 @@ The project is pre-1.0: fixes go to the latest release only.
   (`%2F`, `%5C`) is answered with a redirect (307) to the normalized
   path, or 400 for gRPC, so that a route and its backend never read one
   path two ways (a GatewayParameters' `path` can relax this for backends
-  that need `%2F` kept); requests with conflicting `Content-Length` or malformed
+  that need `%2F` kept); a request target is answered 400 unless it is a
+  path, an `http` or `https` URL, or `*` for OPTIONS, and a URL reaches
+  the backend as its path; requests with conflicting `Content-Length` or malformed
   `Transfer-Encoding` are refused; headers a client names in `Connection`
   are removed before a route's filters run; the client's address is added
   to `X-Forwarded-For` and `X-Forwarded-Proto` is set, so a client cannot

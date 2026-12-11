@@ -71,6 +71,10 @@ check "an escaped slash: 307 to the normalized path, backend not reached" "307 l
 check "an escaped backslash too" "307 location: /v1/users" \
   "$(curl -s -D - -o /dev/null --path-as-is -H 'host: api.example.com' 'localhost:8080/old/..%5cv1/users' | tr -d '\r' | tr 'A-Z' 'a-z' \
      | awk '/^http\//{c=$2} /^location:/{l=$0} END{print c, l}')"
+check "a request target that is not a path: 400" "400" \
+  "$(curl -s -o /dev/null -w '%{http_code}' --request-target 'x:/v1' -H 'host: api.example.com' localhost:8080/)"
+check "an absolute URL reaches the backend as its path" "GET /slow?delay=0" \
+  "$(curl -s --request-target 'http://api.example.com/slow?delay=0' -H 'host: api.example.com' localhost:8080/)"
 check "an escaped slash in a gRPC request: 400, gRPC clients do not follow redirects" "400" \
   "$(curl -s -o /dev/null -w '%{http_code}' --path-as-is --http2-prior-knowledge -H 'host: api.example.com' \
      -H 'content-type: application/grpc' -X POST 'localhost:8080/old/..%2Fv1/users')"
