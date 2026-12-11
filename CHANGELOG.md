@@ -4,6 +4,23 @@ All notable changes are listed here. The project follows
 [Semantic Versioning](https://semver.org/); before 1.0, minor versions may
 break the contract or flags.
 
+## v0.6.1 (2026-12-10)
+
+Security:
+
+- **A request line whose target is not a path could reach a path its
+  route did not allow.** For a target such as `x:/admin`, which is
+  neither a path nor an `http` or `https` URL, Pingora gives routing the
+  path `/` but sends the target on as it came, and Go's net/http, among
+  others, serves it as `/admin`. With a rule for `/` in front of such a
+  backend, a client got past a rule that keeps `/admin` away (a redirect,
+  another backend, a filter), and the access log showed `/`. HTTP/2
+  requests and HTTP/2 backends were not affected. Such a request is now
+  answered 400: RFC 9112 allows a path, `*` for OPTIONS and, sent to a
+  proxy, an absolute URL. An `http` or `https` URL now reaches the
+  backend as its path and query (origin-form), as Envoy sends it, rather
+  than as it came.
+
 ## v0.6.0 (2026-12-09)
 
 Upgrading: Helm does not upgrade CRDs. Apply `charts/krust-gateway/crds`

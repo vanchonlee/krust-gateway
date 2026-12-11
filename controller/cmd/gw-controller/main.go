@@ -42,7 +42,7 @@ import (
 	"github.com/vanchonlee/krust-gateway/controller/internal/xdsauth"
 )
 
-// version is set at build time (-ldflags "-X main.version=0.6.0"); "dev"
+// version is set at build time (-ldflags "-X main.version=0.6.1"); "dev"
 // for local builds.
 var version = "dev"
 
