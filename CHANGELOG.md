@@ -4,6 +4,29 @@ All notable changes are listed here. The project follows
 [Semantic Versioning](https://semver.org/); before 1.0, minor versions may
 break the contract or flags.
 
+## Unreleased
+
+Security:
+
+- **A `Host` that is not a name could be routed by one hostname and served
+  as another.** Routing took the name up to the last colon and compared
+  its end with a wildcard hostname, whatever else the value held. A
+  backend may read the same value another way: an application that
+  parses `http://` and the `Host` field as a URL reads
+  `api.example.com/.example.com` as `api.example.com`, and with a URL
+  parser that decodes escapes in the host, as curl's does,
+  `%61pi.example.com` too. Such a request was routed by the rules of
+  `*.example.com`, or of a route without a hostname, past the rules for
+  `api.example.com`, where both reach the same backend. A `Host`, or an
+  HTTP/2 `:authority`, is now answered 400 unless it is a name of
+  letters, digits, `-`, `.` and `_` or an IP address in brackets, with at
+  most a port of digits, which is all a hostname of a listener or a route
+  can be; RFC 9112 has a request with an invalid `Host` answered 400.
+  Envoy refuses a `Host` with a space, `/`, `?`, `#` or `\` as well. Two
+  `Host` fields, userinfo, and a `Host` that differs from the
+  `:authority` or the URL of the request were refused already, by
+  Pingora; `make e2e-local` now checks that they stay so.
+
 ## v0.6.1 (2026-12-11)
 
 Security:

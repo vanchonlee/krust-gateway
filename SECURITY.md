@@ -31,7 +31,11 @@ The project is pre-1.0: fixes go to the latest release only.
   path two ways (a GatewayParameters' `path` can relax this for backends
   that need `%2F` kept); a request target is answered 400 unless it is a
   path, an `http` or `https` URL, or `*` for OPTIONS, and a URL reaches
-  the backend as its path; requests with conflicting `Content-Length` or malformed
+  the backend as its path; a `Host` that is not a name or an address, with
+  at most a port, is answered 400, and so is a request with two of them
+  or with one that differs from its `:authority` or its URL, so that a
+  route and its backend never read two names either; requests with
+  conflicting `Content-Length` or malformed
   `Transfer-Encoding` are refused; headers a client names in `Connection`
   are removed before a route's filters run; the client's address is added
   to `X-Forwarded-For` and `X-Forwarded-Proto` is set, so a client cannot
@@ -63,6 +67,12 @@ The project is pre-1.0: fixes go to the latest release only.
 - The proxy's metrics port (9091) needs no authentication and shows route
   and backend names. Limit who can reach it with a NetworkPolicy if that
   matters in your cluster.
+- Of the headers that say where a request came from, the proxy writes
+  `X-Forwarded-For` and `X-Forwarded-Proto` and leaves the others alone:
+  `Forwarded`, `X-Forwarded-Host`, `X-Forwarded-Port`, `X-Real-IP` and
+  the like reach the backend as the client sent them. A backend that
+  reads one of those takes the client's word; have it read the first two
+  only, or remove the others with a RequestHeaderModifier on the route.
 - A request body sent very slowly is not cut off, only one that stops: a
   client that sends a byte in time keeps its request, and the backend's,
   going, and so its place under the in-flight limit. A `timeouts.request`

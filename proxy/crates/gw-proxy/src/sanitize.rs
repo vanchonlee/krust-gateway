@@ -10,7 +10,7 @@ use std::io::Write;
 use std::net::IpAddr;
 
 use gw_match::path::{self, Normalized};
-use http::header::{CONNECTION, CONTENT_TYPE, HeaderName, HeaderValue};
+use http::header::{CONNECTION, CONTENT_TYPE, HOST, HeaderName, HeaderValue};
 use http::uri::PathAndQuery;
 use http::{Method, Uri};
 use pingora::http::RequestHeader;
@@ -106,6 +106,55 @@ fn origin_form(req: &mut RequestHeader) -> bool {
         req.set_uri(uri);
     }
     url
+}
+
+/// Whether the request names its host the way every party reads alike;
+/// false when it does not, and the request is to be refused.
+///
+/// Routing takes the name up to the last colon and compares its end with a
+/// wildcard hostname. A backend may read the same value another way: an
+/// application that parses `http://` followed by the Host field as a URL
+/// takes the name up to the first `/`, `?` or `#`, and some URL parsers
+/// decode escapes in it, as curl's does. So `api.example.com/.example.com`
+/// was routed by the rules of `*.example.com` and served as
+/// `api.example.com`, past the rules for that name; and a value with two
+/// colons has no one reading at all. Pingora refuses a second Host field,
+/// userinfo, and a Host that differs from the `:authority` or the URL of the
+/// request; what the one value is made of is checked here.
+///
+/// Let through: a name of letters, digits, `-`, `.` and `_`, or an IP
+/// address in brackets, with at most a port of digits; and an empty Host,
+/// which names nothing. A hostname of a listener or a route can be nothing
+/// else. Envoy refuses a Host with a space, `/`, `?`, `#` or `\` as well
+/// (`http.invalid_authority`) but lets `%`, `,` and more colons through.
+/// RFC 9112 section 3.2 has a request with an invalid Host answered 400.
+pub fn host(req: &RequestHeader) -> bool {
+    let authority = req.uri.authority().map(|a| a.as_str().as_bytes());
+    let header = req.headers.get(HOST).map(|h| h.as_bytes());
+    authority.is_none_or(valid_host) && header.is_none_or(valid_host)
+}
+
+fn valid_host(value: &[u8]) -> bool {
+    let (name, port) = if value.first() == Some(&b'[') {
+        let Some(end) = value.iter().position(|&b| b == b']') else { return false };
+        let address = &value[1..end];
+        if address.is_empty() || !address.iter().all(|&b| b.is_ascii_hexdigit() || b == b':' || b == b'.') {
+            return false;
+        }
+        (address, &value[end + 1..])
+    } else {
+        let end = value.iter().position(|&b| b == b':').unwrap_or(value.len());
+        let name = &value[..end];
+        if !name.iter().all(|&b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_')) {
+            return false;
+        }
+        (name, &value[end..])
+    };
+    match port {
+        [] => true,
+        [b':', digits @ ..] => !name.is_empty() && digits.len() <= 5 && digits.iter().all(u8::is_ascii_digit),
+        _ => false,
+    }
 }
 
 /// What becomes of a request with an underscore in the name of a header.
@@ -320,6 +369,65 @@ mod tests {
             r.append_header(*n, *v).unwrap();
         }
         r
+    }
+
+    #[test]
+    fn a_host_is_a_name_or_an_address_with_at_most_a_port() {
+        for value in [
+            "api.example.com",
+            "API.Example.com.",
+            "api.example.com:8443",
+            "api.example.com:",
+            "my_service:8080",
+            "xn--bcher-kva.example",
+            "192.0.2.1:80",
+            "[2001:db8::1]",
+            "[2001:db8::1]:8443",
+            "[::ffff:192.0.2.1]",
+            "",
+        ] {
+            assert!(host(&req(&[("host", value)])), "{value:?}");
+        }
+        for value in [
+            // More than a name and a port: routing read up to the last colon.
+            "api.example.com:80:x.example.com",
+            "api.example.com:x.example.com",
+            "x.example.com:api.example.com",
+            "api.example.com:80x",
+            "api.example.com:123456",
+            ":80",
+            // The end of a URL's host for whoever parses one from it.
+            "api.example.com/.example.com",
+            "api.example.com?.example.com",
+            "api.example.com#.example.com",
+            "api.example.com\\.example.com",
+            // Decoded by some URL parsers.
+            "%61pi.example.com",
+            "api.example.com,x.example.com",
+            "api.example.com x.example.com",
+            "api.example.com\tx.example.com",
+            "user@api.example.com",
+            "[api.example.com]",
+            "[::1",
+            "[]",
+            "[::1]x",
+            "[::1]:80:80",
+            "[fe80::1%25eth0]",
+            "*.example.com",
+        ] {
+            assert!(!host(&req(&[("host", value)])), "{value:?}");
+        }
+        // No Host at all is for routing to answer: there is no table for it.
+        assert!(host(&req(&[])));
+
+        // The authority of an HTTP/2 request is held to the same.
+        let h2 = |authority: &str| {
+            let mut r = req(&[]);
+            r.set_uri(Uri::builder().scheme("https").authority(authority).path_and_query("/").build().unwrap());
+            r
+        };
+        assert!(host(&h2("api.example.com:8443")));
+        assert!(!host(&h2("api.example.com,x.example.com")));
     }
 
     #[test]

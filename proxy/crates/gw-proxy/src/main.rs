@@ -322,7 +322,7 @@ impl ProxyHttp for GatewayProxy {
             respond(session, Response::status(http::StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE)).await?;
             return Ok(true);
         }
-        if !sanitize::underscores(session.req_header_mut(), self.underscores) {
+        if !sanitize::host(session.req_header()) || !sanitize::underscores(session.req_header_mut(), self.underscores) {
             respond(session, Response::status(http::StatusCode::BAD_REQUEST)).await?;
             return Ok(true);
         }
