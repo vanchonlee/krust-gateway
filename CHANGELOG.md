@@ -4,7 +4,7 @@ All notable changes are listed here. The project follows
 [Semantic Versioning](https://semver.org/); before 1.0, minor versions may
 break the contract or flags.
 
-## v0.6.1 (2026-12-10)
+## v0.6.1 (2026-12-11)
 
 Security:
 
@@ -20,6 +20,12 @@ Security:
   proxy, an absolute URL. An `http` or `https` URL now reaches the
   backend as its path and query (origin-form), as Envoy sends it, rather
   than as it came.
+- **The controller is built with Go 1.27.5** (was 1.27.4), which fixes six
+  advisories in the standard library reached from its code, in `net/http`,
+  `encoding/json` and `mime/multipart` (GO-2026-7037, GO-2026-7038,
+  GO-2026-7039, GO-2026-7049, GO-2026-7051, GO-2026-7052).
+  `golang.org/x/net` is 0.64.0, which fixes GO-2026-7051 in its copy of
+  the IDNA code.
 
 ## v0.6.0 (2026-12-09)
 
