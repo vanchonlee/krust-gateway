@@ -75,6 +75,49 @@ check "a request target that is not a path: 400" "400" \
   "$(curl -s -o /dev/null -w '%{http_code}' --request-target 'x:/v1' -H 'host: api.example.com' localhost:8080/)"
 check "an absolute URL reaches the backend as its path" "GET /slow?delay=0" \
   "$(curl -s --request-target 'http://api.example.com/slow?delay=0' -H 'host: api.example.com' localhost:8080/)"
+# The status of the answer to an HTTP/1.1 request written out as it is.
+raw() { exec 3<>/dev/tcp/127.0.0.1/8080; printf '%b' "$1" >&3; timeout 5 head -1 <&3 | awk '{printf "%s", $2}'; exec 3<&-; }
+check "a Host with a port, capitals and a trailing dot is the same name" "GET /internal/users" \
+  "$(curl -s -H 'host: API.Example.com.:8080' localhost:8080/v1/users)"
+check "a Host that is not a name and a port: 400, whichever rules it would have reached" "400 400 400 400 400 400 400 400" \
+  "$(for h in 'api.example.com/.example.com' 'api.example.com?.example.com' 'api.example.com#.example.com' '%61pi.example.com' \
+       'api.example.com,x.example.com' 'api.example.com x.example.com' 'api.example.com:80:x.example.com' 'x.example.com:api.example.com'; do
+       raw "GET /v1 HTTP/1.1\r\nHost: $h\r\n\r\n"; printf ' '; done)"
+check "two Host headers: 400" "400" \
+  "$(raw 'GET /v1 HTTP/1.1\r\nHost: api.example.com\r\nHost: other.example.com\r\n\r\n')"
+check "an absolute URL for another host than Host names: 400" "400" \
+  "$(raw 'GET http://other.example.com/v1 HTTP/1.1\r\nHost: api.example.com\r\n\r\n')"
+check "HTTP/2: a host header that differs from :authority: 400; one without :authority is held to the same" "400 400 200" \
+  "$(python3 - <<'EOF'
+import socket
+def frame(kind, flags, stream, payload=b""):
+    return len(payload).to_bytes(3, "big") + bytes([kind, flags]) + stream.to_bytes(4, "big") + payload
+def status(*headers):
+    # Header fields as literals without indexing; one GET on stream 1.
+    fields = [(b":method", b"GET"), (b":scheme", b"http"), (b":path", b"/v1"), *headers]
+    block = b"".join(bytes([0, len(n)]) + n + bytes([len(v)]) + v for n, v in fields)
+    s = socket.create_connection(("127.0.0.1", 8080))
+    s.settimeout(5)
+    s.sendall(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n" + frame(4, 0, 0) + frame(1, 5, 1, block))
+    buf = b""
+    while True:
+        while len(buf) < 9 or len(buf) < 9 + int.from_bytes(buf[:3], "big"):
+            more = s.recv(65536)
+            if not more:
+                return "closed"
+            buf += more
+        n = int.from_bytes(buf[:3], "big")
+        kind, stream, payload, buf = buf[3], buf[8], buf[9:9 + n], buf[9 + n:]
+        if kind == 1 and stream == 1:
+            # The status as an entry of the static table.
+            return {0x88: "200", 0x8c: "400", 0x8d: "404", 0x8e: "500"}.get(payload[0], payload[:1].hex())
+        if kind in (3, 7):
+            return "reset"
+print(status((b":authority", b"api.example.com"), (b"host", b"other.example.com")),
+      status((b"host", b"api.example.com/.example.com")),
+      status((b"host", b"api.example.com")))
+EOF
+)"
 check "an escaped slash in a gRPC request: 400, gRPC clients do not follow redirects" "400" \
   "$(curl -s -o /dev/null -w '%{http_code}' --path-as-is --http2-prior-knowledge -H 'host: api.example.com' \
      -H 'content-type: application/grpc' -X POST 'localhost:8080/old/..%2Fv1/users')"
