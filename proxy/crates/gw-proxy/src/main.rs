@@ -231,6 +231,10 @@ struct Ctx {
     mirror: Option<mirror::Tee>,
     /// The request's place on its client connection, for the metrics.
     conn: Option<conn::Request>,
+    /// The request target as the client sent it, when normalizing the path
+    /// changed it: what the WAF inspects.
+    #[cfg(feature = "waf")]
+    original_uri: Option<http::Uri>,
 }
 
 /// The error a response filter raises to have Pingora retry the request.
@@ -285,13 +289,13 @@ impl GatewayProxy {
     /// with, or None to forward it. Without the profile compiled, or
     /// without the waf feature, the answer is 503: the request is not
     /// forwarded with fewer rules than its policy asks for.
-    async fn waf(&self, session: &mut Session, config: &Snapshot, profile: &gw_model::v1alpha1::WafProfile) -> Result<Option<http::StatusCode>> {
+    async fn waf(&self, session: &mut Session, ctx: &Ctx, profile: &gw_model::v1alpha1::WafProfile) -> Result<Option<http::StatusCode>> {
         #[cfg(feature = "waf")]
         {
-            let Some(w) = config.waf.get(&profile.name) else {
+            let Some(w) = ctx.config.waf.get(&profile.name) else {
                 return Ok(Some(http::StatusCode::SERVICE_UNAVAILABLE));
             };
-            let waf::Verdict::Deny { status, rules, .. } = w.inspect(session, self.port).await? else {
+            let waf::Verdict::Deny { status, rules, .. } = w.inspect(session, self.port, ctx.original_uri.as_ref()).await? else {
                 return Ok(None);
             };
             let req = session.req_header();
@@ -304,7 +308,7 @@ impl GatewayProxy {
         }
         #[cfg(not(feature = "waf"))]
         {
-            let _ = (session, config, profile);
+            let _ = (session, ctx, profile);
             Ok(Some(http::StatusCode::SERVICE_UNAVAILABLE))
         }
     }
@@ -330,6 +334,8 @@ impl ProxyHttp for GatewayProxy {
             tries: 0,
             mirror: None,
             conn: None,
+            #[cfg(feature = "waf")]
+            original_uri: None,
         }
     }
 
@@ -361,8 +367,20 @@ impl ProxyHttp for GatewayProxy {
             respond(session, Response::status(http::StatusCode::BAD_REQUEST)).await?;
             return Ok(true);
         }
+        // A reference to the same bytes: nothing is copied.
+        #[cfg(feature = "waf")]
+        let before = session.req_header().uri.clone();
         match sanitize::path(session.req_header_mut(), self.paths) {
-            sanitize::Path::Go => {}
+            sanitize::Path::Go => {
+                // The WAF sees the path as the client sent it, as ModSecurity
+                // does in nginx: an evasion the normalization undoes (`//`,
+                // `/./`, `%61`) is still the client's, and the rules look
+                // for it.
+                #[cfg(feature = "waf")]
+                if session.req_header().uri != before {
+                    ctx.original_uri = Some(before);
+                }
+            }
             sanitize::Path::Redirect(location) => {
                 let mut r = Response::status(http::StatusCode::TEMPORARY_REDIRECT);
                 r.headers.push((http::header::LOCATION, location));
@@ -397,7 +415,7 @@ impl ProxyHttp for GatewayProxy {
             }
             Decision::Forward(f) => {
                 if let Some(profile) = &f.rule().waf
-                    && let Some(status) = self.waf(session, &ctx.config, profile).await?
+                    && let Some(status) = self.waf(session, ctx, profile).await?
                 {
                     // The body may be unread: not worth reading.
                     session.set_keepalive(None);

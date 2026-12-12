@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use gw_model::v1alpha1::{HttpRouteTable, WafExclusion, WafProfile, WafTechnology};
-use log::{error, info};
+use log::{debug, error, info, log_enabled};
 use pingora::prelude::*;
 use zentinel_modsec::{ModSecurity, Transaction};
 
@@ -71,6 +71,14 @@ impl Profiles {
     /// Compiles the profiles the tables name that `previous` does not have.
     /// One that does not compile is left out, and logged.
     pub fn build(tables: &[HttpRouteTable], previous: &Profiles) -> Profiles {
+        Self::build_with(tables, previous, |p| crs().and_then(|crs| Waf::compile(p, crs)))
+    }
+
+    fn build_with(
+        tables: &[HttpRouteTable],
+        previous: &Profiles,
+        compile: impl Fn(&WafProfile) -> Result<Arc<Waf>, String>,
+    ) -> Profiles {
         let mut out = HashMap::new();
         for p in tables.iter().flat_map(|t| &t.rules).filter_map(|r| r.waf.as_ref()) {
             if out.contains_key(&p.name) {
@@ -78,7 +86,7 @@ impl Profiles {
             }
             let waf = match previous.0.get(&p.name) {
                 Some(w) => Some(w.clone()),
-                None => crs().and_then(|crs| Waf::compile(p, crs)).inspect_err(|e| error!("waf profile {}: {e}", p.name)).ok(),
+                None => compile(p).inspect_err(|e| error!("waf profile {}: {e}", p.name)).ok(),
             };
             if let Some(w) = waf {
                 out.insert(p.name.clone(), w);
@@ -193,10 +201,13 @@ impl Waf {
 
     /// Runs the rules on the request, reading its body when [`BODY_LIMIT`]
     /// allows. A body that was read is forwarded from Pingora's buffer.
-    pub async fn inspect(&self, session: &mut Session, port: u16) -> Result<Verdict> {
+    /// `original` is the request target before the proxy normalized its
+    /// path, if it did: the rules see that one.
+    pub async fn inspect(&self, session: &mut Session, port: u16, original: Option<&http::Uri>) -> Result<Verdict> {
         let client = session.client_addr().and_then(|a| a.as_inet()).copied();
-        let mut tx = self.head(session.req_header(), client, port);
+        let mut tx = self.head(session.req_header(), original, client, port);
         if let Some(v) = verdict(&tx) {
+            log_matches(&tx);
             return Ok(v);
         }
         let length = session
@@ -215,13 +226,13 @@ impl Waf {
     }
 
     /// Phase 1: the request line and headers.
-    fn head(&self, req: &RequestHeader, client: Option<SocketAddr>, port: u16) -> Transaction {
+    fn head(&self, req: &RequestHeader, original: Option<&http::Uri>, client: Option<SocketAddr>, port: u16) -> Transaction {
         let mut tx = self.engine.new_transaction();
         if let Some(c) = client {
             tx.set_client_addr(&c.ip().to_string(), c.port());
         }
         tx.set_server_addr("0.0.0.0", port);
-        let target = req.uri.path_and_query().map_or("/", |p| p.as_str());
+        let target = original.unwrap_or(&req.uri).path_and_query().map_or("/", |p| p.as_str());
         let version = match req.version {
             http::Version::HTTP_2 => "HTTP/2.0",
             http::Version::HTTP_10 => "HTTP/1.0",
@@ -247,7 +258,19 @@ impl Waf {
 /// Phase 2: the body, if it was appended, and the arguments.
 fn body(mut tx: Transaction) -> Verdict {
     let _ = tx.process_request_body();
+    log_matches(&tx);
     verdict(&tx).unwrap_or(Verdict::Pass)
+}
+
+/// Every rule that matched, as ModSecurity logs it, at debug level
+/// (`RUST_LOG=gw_proxy::waf=debug`): what to read when tuning exclusions,
+/// and what the Core Rule Set's regression tests check.
+fn log_matches(tx: &Transaction) {
+    if log_enabled!(log::Level::Debug) {
+        for m in tx.messages() {
+            debug!("waf match {}", m.log_line());
+        }
+    }
 }
 
 fn verdict(tx: &Transaction) -> Option<Verdict> {
@@ -348,7 +371,7 @@ SecRule REQUEST_HEADERS:User-Agent "@streq evil" "id:2,phase:1,deny,status:403"
     }
 
     fn run(waf: &Waf, req: &RequestHeader, data: &[u8]) -> Verdict {
-        let mut tx = waf.head(req, None, 80);
+        let mut tx = waf.head(req, None, None, 80);
         if let Some(v) = verdict(&tx) {
             return v;
         }
@@ -452,6 +475,98 @@ SecRule ARGS "@rx e" "id:941100,phase:2,tag:'attack-xss'"
         assert_eq!(run(&waf, &request("GET", "/", &[("User-Agent", "evil")]), b""), Verdict::Pass);
     }
 
+    #[test]
+    fn verdict_status_and_drop() {
+        let rules = r#"
+SecRuleEngine On
+SecRule ARGS:a "@streq 1" "id:1,phase:1,deny,status:406"
+SecRule ARGS:a "@streq 2" "id:2,phase:1,deny,status:200"
+SecRule ARGS:a "@streq 3" "id:3,phase:1,drop"
+SecRule ARGS:a "@streq 4" "id:4,phase:1,pass,log"
+"#;
+        let waf = Waf::from_rules(rules);
+        let get = |q: &str| run(&waf, &request("GET", &format!("/?a={q}"), &[]), b"");
+        assert_eq!(get("1"), Verdict::Deny { status: 406, drop: false, rules: vec!["1".into()] });
+        // A status that is not an error is no answer to a denied request.
+        assert_eq!(get("2"), Verdict::Deny { status: 403, drop: false, rules: vec!["2".into()] });
+        assert!(matches!(get("3"), Verdict::Deny { drop: true, .. }));
+        assert_eq!(get("4"), Verdict::Pass);
+    }
+
+    /// The rules see the target as the client sent it, not as the proxy
+    /// normalized it for routing: `https://` merged into `https:/` would hide
+    /// a remote file inclusion.
+    #[test]
+    fn original_target() {
+        let waf = Waf::from_rules("SecRuleEngine On\nSecRule REQUEST_FILENAME \"@contains https://\" \"id:1,phase:1,deny\"\n");
+        let normalized = request("GET", "/get/https:/example.com/", &[]);
+        let sent = http::Uri::from_static("/get/https://example.com/");
+        assert_eq!(run(&waf, &normalized, b""), Verdict::Pass);
+        let tx = waf.head(&normalized, Some(&sent), None, 80);
+        assert!(matches!(verdict(&tx), Some(Verdict::Deny { .. })));
+    }
+
+    /// HTTP/2 names the host in :authority: the rules see it as Host.
+    #[test]
+    fn authority_is_the_host() {
+        let waf = Waf::from_rules("SecRuleEngine On\nSecRule REQUEST_HEADERS:Host \"@streq evil.example\" \"id:1,phase:1,deny\"\n");
+        let mut h2 = RequestHeader::build("GET", b"/", None).unwrap();
+        h2.set_uri(http::Uri::from_static("https://evil.example/"));
+        h2.set_version(http::Version::HTTP_2);
+        assert!(matches!(run(&waf, &h2, b""), Verdict::Deny { .. }));
+        let h1 = request("GET", "/", &[("Host", "evil.example")]);
+        assert!(matches!(run(&waf, &h1, b""), Verdict::Deny { .. }));
+        assert_eq!(run(&waf, &request("GET", "/", &[("Host", "good.example")]), b""), Verdict::Pass);
+    }
+
+    /// A JSON body is parsed: its fields are ARGS.
+    #[test]
+    fn json_body() {
+        let rules = format!("{RULES}SecRule REQUEST_HEADERS:Content-Type \"@contains json\" \"id:3,phase:1,pass,nolog,ctl:requestBodyProcessor=JSON\"\n");
+        let waf = Waf::from_rules(&rules);
+        let json = request("POST", "/", &[("Content-Type", "application/json")]);
+        assert_eq!(run(&waf, &json, br#"{"q":"books"}"#), Verdict::Pass);
+        assert_eq!(run(&waf, &json, br#"{"user":{"q":"1 union select x"}}"#), deny("1"));
+    }
+
+    fn table(names: &[&str]) -> HttpRouteTable {
+        HttpRouteTable {
+            rules: names
+                .iter()
+                .map(|n| gw_model::v1alpha1::HttpRule {
+                    waf: (!n.is_empty()).then(|| WafProfile { name: n.to_string(), ..Default::default() }),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn profiles_are_compiled_once_and_kept_while_named() {
+        use std::cell::RefCell;
+        let compiled = RefCell::new(Vec::new());
+        let compile = |p: &WafProfile| {
+            compiled.borrow_mut().push(p.name.clone());
+            if p.name == "broken" {
+                return Err("does not compile".to_string());
+            }
+            Ok(Arc::new(Waf::from_rules(RULES)))
+        };
+        let first = Profiles::build_with(&[table(&["a", "b", ""]), table(&["a", "broken"])], &Profiles::default(), compile);
+        assert_eq!(*compiled.borrow(), ["a", "b", "broken"]);
+        assert!(first.get("a").is_some() && first.get("b").is_some());
+        // Left out: its rules answer 503.
+        assert!(first.get("broken").is_none());
+
+        compiled.borrow_mut().clear();
+        let second = Profiles::build_with(&[table(&["a", "c"])], &first, compile);
+        assert_eq!(*compiled.borrow(), ["c"]);
+        assert!(Arc::ptr_eq(first.get("a").unwrap(), second.get("a").unwrap()));
+        // No longer named: dropped.
+        assert!(second.get("b").is_none());
+    }
+
     /// The real Core Rule Set, when GW_WAF_CRS_DIR names one.
     #[test]
     fn compiles_the_core_rule_set() {
@@ -464,5 +579,92 @@ SecRule ARGS "@rx e" "id:941100,phase:2,tag:'attack-xss'"
         assert_eq!(run(&sql_only, &clean, b""), Verdict::Pass);
         let no_sql = Waf::compile(&profile(&[WafTechnology::Sql], vec![]), crs).unwrap();
         assert!(no_sql.engine.rule_count() < sql_only.engine.rule_count());
+    }
+
+    /// A profile at paranoia level 1, the default.
+    fn level1(without: &[WafTechnology], crs: &Crs) -> Arc<Waf> {
+        let mut p = profile(without, vec![]);
+        p.paranoia_level = 1;
+        Waf::compile(&p, crs).unwrap()
+    }
+
+    fn crs_request(target: &str) -> RequestHeader {
+        request("GET", target, &[("Host", "a.example"), ("User-Agent", "t"), ("Accept", "*/*")])
+    }
+
+    /// The six rules for both Unix and Windows run while either is listed.
+    #[test]
+    fn crs_rules_for_two_technologies() {
+        let Ok(crs) = crs() else { return };
+        use WafTechnology::*;
+        for id in [932120, 932125, 932140, 932370, 932371, 932380] {
+            let mut techs = crs.technologies.get(&id).cloned().unwrap_or_default();
+            techs.sort_by_key(|t| *t as i32);
+            assert_eq!(techs, [Unix, Windows], "rule {id}");
+        }
+        let removed = |without: &[WafTechnology]| directives(&profile(without, vec![]), crs).unwrap();
+        assert!(!removed(&[Unix]).contains("932120"));
+        assert!(!removed(&[Windows]).contains("932120"));
+        assert!(removed(&[Unix, Windows]).contains("932120"));
+    }
+
+    /// Leaving out a technology lets its attacks through, and only its.
+    #[test]
+    fn crs_technologies_apply() {
+        let Ok(crs) = crs() else { return };
+        use WafTechnology::*;
+        let php = crs_request("/?q=%3C%3Fphp%20system(%24_GET%5Bc%5D)%3B%20%3F%3E");
+        let sqli = crs_request("/?id=1%20UNION%20SELECT%20password%20FROM%20users--");
+        let all = level1(&[], crs);
+        assert!(matches!(run(&all, &php, b""), Verdict::Deny { .. }));
+        let no_php = level1(&[Php], crs);
+        assert_eq!(run(&no_php, &php, b""), Verdict::Pass);
+        assert!(matches!(run(&no_php, &sqli, b""), Verdict::Deny { .. }));
+        // In a JSON body too: the Core Rule Set parses JSON by its type.
+        let json = request(
+            "POST",
+            "/api",
+            &[("Host", "a.example"), ("User-Agent", "t"), ("Accept", "*/*"), ("Content-Type", "application/json")],
+        );
+        assert!(matches!(run(&no_php, &json, br#"{"id":"1 UNION SELECT password FROM users--"}"#), Verdict::Deny { .. }));
+        let no_sql = level1(&[Sql], crs);
+        assert_eq!(run(&no_sql, &json, br#"{"id":"1 UNION SELECT password FROM users--"}"#), Verdict::Pass);
+    }
+
+    /// A higher paranoia level runs more rules.
+    #[test]
+    fn crs_paranoia_level() {
+        let Ok(crs) = crs() else { return };
+        let at = |pl: u32| {
+            let mut p = profile(&[], vec![]);
+            p.paranoia_level = pl;
+            Waf::compile(&p, crs).unwrap()
+        };
+        // Many SQL special characters: rule 942432 (paranoia level 4) and
+        // its siblings at 2 and 3.
+        let odd = crs_request("/?q=a%27b%27c%27d%27e%27f%27g%27h%27i%27j%27k%27l%27m%27n");
+        assert_eq!(run(&at(1), &odd, b""), Verdict::Pass);
+        assert!(matches!(run(&at(4), &odd, b""), Verdict::Deny { .. }));
+    }
+
+    /// Ordinary requests pass at the default level. At level 2 "red", a
+    /// Unix command, is reason enough (rule 932236).
+    #[test]
+    fn crs_clean_requests() {
+        let Ok(crs) = crs() else { return };
+        let waf = level1(&[], crs);
+        for target in ["/", "/search?q=red+shoes&page=2", "/api/v1/users/42?fields=name,email", "/static/app.3f9a.js"] {
+            assert_eq!(run(&waf, &crs_request(target), b""), Verdict::Pass, "{target}");
+        }
+        let json = request(
+            "POST",
+            "/api/orders",
+            &[("Host", "a.example"), ("User-Agent", "t"), ("Accept", "*/*"), ("Content-Type", "application/json")],
+        );
+        assert_eq!(run(&waf, &json, br#"{"item":"A-12","qty":2,"note":"leave at the door"}"#), Verdict::Pass);
+        let shoes = crs_request("/search?q=red+shoes");
+        let mut p = profile(&[], vec![]);
+        p.paranoia_level = 2;
+        assert!(matches!(run(&Waf::compile(&p, crs).unwrap(), &shoes, b""), Verdict::Deny { .. }));
     }
 }
