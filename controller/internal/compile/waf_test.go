@@ -2,6 +2,7 @@ package compile
 
 import (
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -226,5 +227,230 @@ func TestWAFProfile(t *testing.T) {
 	})
 	if again.Name != p.Name {
 		t.Errorf("the same settings in another order have another name: %s, %s", again.Name, p.Name)
+	}
+}
+
+func TestWAFGRPCRouteRules(t *testing.T) {
+	named := grpcRule()
+	named.Name = ptr(gwv1.SectionName("echo"))
+	in := Input{
+		Gateway:     gateway(httpListener("http", 80, "")),
+		GRPCRoutes:  []*gwv1.GRPCRoute{grpcRoute("g", named, grpcRule(method(gwv1.GRPCMethodMatchExact, "other.Svc", "Do")))},
+		Services:    defaultServices(),
+		WAF:         true,
+		WAFPolicies: []*paramsv1.WAFPolicy{wafPolicyFor("g", 0, "GRPCRoute/g", 2, paramsv1.WAFModeEnforce), wafPolicyFor("echo", 0, "GRPCRoute/g/echo", 3, paramsv1.WAFModeEnforce)},
+	}
+	out := Compile(in)
+	levels := map[string]uint32{}
+	for _, tb := range out.HTTPRouteTables {
+		for _, r := range tb.Rules {
+			levels[r.Source.RuleName] = r.GetWaf().GetParanoiaLevel()
+		}
+	}
+	if levels["echo"] != 3 || levels[""] != 2 {
+		t.Errorf("levels %v", levels)
+	}
+	// An HTTPRoute of the same name is another object.
+	in.WAFPolicies = []*paramsv1.WAFPolicy{wafPolicyFor("h", 0, "HTTPRoute/g", 2, paramsv1.WAFModeEnforce)}
+	for k, v := range paranoia(Compile(in)) {
+		if v != 0 {
+			t.Errorf("%s has a profile from an HTTPRoute policy", k)
+		}
+	}
+}
+
+// A policy applies to objects of its own namespace only.
+func TestWAFPolicyInAnotherNamespace(t *testing.T) {
+	p := wafPolicyFor("gw", 0, "Gateway/edge", 1, paramsv1.WAFModeEnforce)
+	p.Namespace = "other"
+	r := wafPolicyFor("r", 0, "HTTPRoute/r", 1, paramsv1.WAFModeEnforce)
+	r.Namespace = "other"
+	out := Compile(wafInput(p, r))
+	for k, v := range paranoia(out) {
+		if v != 0 {
+			t.Errorf("%s has a profile from another namespace", k)
+		}
+	}
+	if len(out.WAFPolicyStatuses) != 0 {
+		t.Errorf("statuses %v", out.WAFPolicyStatuses)
+	}
+}
+
+func TestWAFTargetOfAnotherGroupIsIgnored(t *testing.T) {
+	p := wafPolicyFor("gw", 0, "Gateway/edge", 1, paramsv1.WAFModeEnforce)
+	p.Spec.TargetRefs[0].Group = "example.com"
+	out := Compile(wafInput(p))
+	for k, v := range paranoia(out) {
+		if v != 0 {
+			t.Errorf("%s has a profile", k)
+		}
+	}
+}
+
+// Listeners of a ListenerSet are not the Gateway's: a policy on a Gateway
+// listener of the same name does not reach them, the Gateway's does.
+func TestWAFListenerSetListeners(t *testing.T) {
+	gw := allowingListeners(gwv1.NamespacesFromSame, httpListener("http", 80, "a.example.com"))
+	in := Input{
+		Gateway:      gw,
+		ListenerSets: []*gwv1.ListenerSet{listenerSet("web", "set", 0, fromAll(httpListener("http", 8080, "")))},
+		HTTPRoutes:   []*gwv1.HTTPRoute{httpRoute("r", parent(lsParent("web", "set", "")))},
+		Services:     defaultServices(),
+		WAF:          true,
+		WAFPolicies: []*paramsv1.WAFPolicy{
+			wafPolicyFor("listener", 0, "Gateway/edge/http", 4, paramsv1.WAFModeEnforce),
+			wafPolicyFor("gw", 0, "Gateway/edge", 2, paramsv1.WAFModeEnforce),
+		},
+	}
+	got := paranoia(Compile(in))
+	if len(got) == 0 {
+		t.Fatal("no rules served")
+	}
+	for k, v := range got {
+		if v != 2 {
+			t.Errorf("%s: paranoia %d, want the Gateway's 2", k, v)
+		}
+	}
+}
+
+// One policy, two targets: one taken by an older policy, the other its
+// own. It applies where it can and is Accepted.
+func TestWAFPolicyWithAConflictedTargetAndAnother(t *testing.T) {
+	both := wafPolicyFor("both", 5, "HTTPRoute/r", 3, paramsv1.WAFModeEnforce)
+	both.Spec.TargetRefs = append(both.Spec.TargetRefs, wafPolicyFor("", 0, "HTTPRoute/other", 0, "").Spec.TargetRefs...)
+	out := Compile(wafInput(wafPolicyFor("older", 0, "HTTPRoute/r", 2, paramsv1.WAFModeEnforce), both))
+	got := paranoia(out)
+	if got["80/* r/api"] != 2 || got["80/* other/"] != 3 {
+		t.Errorf("profiles %v", got)
+	}
+	if c := wafStatus(out, "both"); !c.Status {
+		t.Errorf("both: %+v", c)
+	}
+	// With nothing of its own left, it is Conflicted.
+	alone := wafPolicyFor("alone", 5, "HTTPRoute/r", 3, paramsv1.WAFModeEnforce)
+	out = Compile(wafInput(wafPolicyFor("older", 0, "HTTPRoute/r", 2, paramsv1.WAFModeEnforce), alone))
+	if c := wafStatus(out, "alone"); c.Status || c.Reason != gwv1.PolicyReasonConflicted || !strings.Contains(c.Message, "web/older") {
+		t.Errorf("alone: %+v", c)
+	}
+}
+
+// Policies with the same settings share one profile, and Disabled is none:
+// neither counts twice towards the limit.
+func TestWAFProfileLimitCountsDistinctProfiles(t *testing.T) {
+	var policies []*paramsv1.WAFPolicy
+	var routes []*gwv1.HTTPRoute
+	for i := range 3 * MaxWAFProfiles {
+		name := fmt.Sprintf("r%d", i)
+		routes = append(routes, httpRoute(name, rules(gwv1.HTTPRouteRule{
+			Matches: []gwv1.HTTPRouteMatch{prefix("/" + name)}, BackendRefs: []gwv1.HTTPBackendRef{backendRef("svc", 80)},
+		})))
+		mode := paramsv1.WAFModeEnforce
+		if i%2 == 0 {
+			mode = paramsv1.WAFModeDisabled
+		}
+		policies = append(policies, wafPolicyFor(name, i, "HTTPRoute/"+name, int32(1+i%4), mode))
+	}
+	in := wafInput(policies...)
+	in.HTTPRoutes = routes
+	out := Compile(in)
+	for p, c := range out.WAFPolicyStatuses {
+		if !c[0].Status {
+			t.Errorf("%s: %+v", p, c[0])
+		}
+	}
+}
+
+// The newest policy is the one left out over the limit, whatever the order
+// of the input.
+func TestWAFProfileLimitDropsTheNewest(t *testing.T) {
+	var policies []*paramsv1.WAFPolicy
+	var routes []*gwv1.HTTPRoute
+	for i := range MaxWAFProfiles + 1 {
+		name := fmt.Sprintf("r%d", i)
+		routes = append(routes, httpRoute(name, rules(gwv1.HTTPRouteRule{
+			Matches: []gwv1.HTTPRouteMatch{prefix("/" + name)}, BackendRefs: []gwv1.HTTPBackendRef{backendRef("svc", 80)},
+		})))
+		p := wafPolicyFor(name, i, "HTTPRoute/"+name, 1, paramsv1.WAFModeEnforce)
+		p.Spec.Exclusions = []paramsv1.WAFExclusion{{RuleIDs: []int32{int32(942100 + i)}}}
+		policies = append([]*paramsv1.WAFPolicy{p}, policies...) // newest first
+	}
+	in := wafInput(policies...)
+	in.HTTPRoutes = routes
+	out := Compile(in)
+	newest := fmt.Sprintf("r%d", MaxWAFProfiles)
+	for i := range MaxWAFProfiles + 1 {
+		name := fmt.Sprintf("r%d", i)
+		if c := wafStatus(out, name); c.Status == (name == newest) {
+			t.Errorf("%s: %+v", name, c)
+		}
+	}
+}
+
+// Compile must not change its input: routes are shared by every Gateway
+// compiled in one reconcile.
+func TestWAFLeavesTheInputAlone(t *testing.T) {
+	in := wafInput(wafPolicyFor("gw", 0, "Gateway/edge", 3, paramsv1.WAFModeEnforce))
+	before := in.HTTPRoutes[0].DeepCopy()
+	out := Compile(in)
+	if !equalRoutes(before, in.HTTPRoutes[0]) {
+		t.Error("route changed")
+	}
+	// Two compiles of one input give the same profiles.
+	if fmt.Sprint(paranoia(out)) != fmt.Sprint(paranoia(Compile(in))) {
+		t.Error("not deterministic")
+	}
+	// Rules without a profile are the compiled rules themselves, unchanged.
+	in.WAF = false
+	for _, tb := range Compile(in).HTTPRouteTables {
+		for _, r := range tb.Rules {
+			if r.Waf != nil {
+				t.Error("profile without spec.waf")
+			}
+		}
+	}
+}
+
+func equalRoutes(a, b *gwv1.HTTPRoute) bool { return reflect.DeepEqual(a, b) }
+
+func TestWAFProfileFields(t *testing.T) {
+	for _, c := range []struct {
+		pl   int32
+		want uint32
+	}{{0, 1}, {1, 1}, {4, 4}, {9, 4}} {
+		if p := wafProfile(&paramsv1.WAFPolicySpec{ParanoiaLevel: c.pl}); p.ParanoiaLevel != c.want {
+			t.Errorf("paranoia %d: %d", c.pl, p.ParanoiaLevel)
+		}
+	}
+	// Every technology listed runs every rule, as none listed does: one
+	// profile.
+	all := []paramsv1.WAFTechnology{}
+	for _, tc := range wafTechnologies {
+		all = append(all, tc.api)
+	}
+	if p := wafProfile(&paramsv1.WAFPolicySpec{Technologies: all}); len(p.Without) != 0 ||
+		p.Name != wafProfile(&paramsv1.WAFPolicySpec{}).Name {
+		t.Errorf("all technologies: %v", p)
+	}
+	// An empty list (not absent): every technology left out.
+	if p := wafProfile(&paramsv1.WAFPolicySpec{Technologies: []paramsv1.WAFTechnology{}}); len(p.Without) != len(wafTechnologies) {
+		t.Errorf("empty technologies: %v", p.Without)
+	}
+	// Each setting changes the name.
+	base := paramsv1.WAFPolicySpec{ParanoiaLevel: 1}
+	names := map[string]string{"base": wafProfile(&base).Name}
+	for label, s := range map[string]paramsv1.WAFPolicySpec{
+		"detection": {ParanoiaLevel: 1, Mode: paramsv1.WAFModeDetectionOnly},
+		"paranoia":  {ParanoiaLevel: 2},
+		"tech":      {ParanoiaLevel: 1, Technologies: []paramsv1.WAFTechnology{paramsv1.WAFTechnologySQL}},
+		"exclusion": {ParanoiaLevel: 1, Exclusions: []paramsv1.WAFExclusion{{Tags: []string{"attack-xss"}}}},
+		"target":    {ParanoiaLevel: 1, Exclusions: []paramsv1.WAFExclusion{{Tags: []string{"attack-xss"}, Target: "ARGS:q"}}},
+	} {
+		n := wafProfile(&s).Name
+		for other, m := range names {
+			if m == n {
+				t.Errorf("%s and %s have one name", label, other)
+			}
+		}
+		names[label] = n
 	}
 }
