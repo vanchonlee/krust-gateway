@@ -1,7 +1,7 @@
 BIN := $(CURDIR)/bin
 MANIFEST := --manifest-path proxy/Cargo.toml
 
-.PHONY: e2e-local all tools gen check-gen lint test build images
+.PHONY: e2e-local all tools gen check-gen lint test build images crs
 
 all: gen lint test
 
@@ -27,10 +27,16 @@ lint: tools
 	$(BIN)/buf lint
 	go -C controller vet ./...
 	cargo clippy $(MANIFEST) --all-targets -- -D warnings
+	cargo clippy $(MANIFEST) -p gw-proxy --features waf --all-targets -- -D warnings
 
-test:
+test: crs
 	go -C controller test ./...
 	cargo test $(MANIFEST)
+	GW_WAF_CRS_DIR=$(CURDIR)/build/crs cargo test $(MANIFEST) -p gw-proxy --features waf waf::
+
+# The OWASP Core Rule Set the proxy image ships, pinned (build/crs).
+crs:
+	build/fetch-crs.sh
 
 build:
 	go -C controller build -o $(CURDIR)/bin/ ./cmd/...
@@ -49,7 +55,7 @@ IMAGE_PREFIX ?=
 TAG ?= dev
 VERSION ?= dev
 ARCH = $(lastword $(subst /, ,$(PLATFORM)))
-images:
+images: crs
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(ARCH) go -C controller build -trimpath \
 	  -ldflags "-s -w -X main.version=$(VERSION)" -o $(BIN)/linux/$(ARCH)/gw-controller ./cmd/gw-controller
 	cd proxy && cargo vendor --locked --versioned-dirs vendor >/dev/null

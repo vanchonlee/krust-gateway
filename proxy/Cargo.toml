@@ -34,6 +34,8 @@ regex = "1"
 tokio = { version = "1", features = ["sync", "time", "macros", "rt-multi-thread"] }
 tokio-stream = "0.1"
 tonic = { version = "0.14", features = ["tls-ring"] }
+# Experimental, for the waf feature of gw-proxy: pinned while it is tried.
+zentinel-modsec = "=0.19.0"
 
 # The proxy is one binary and most of a request's time is spent across
 # crate boundaries (pingora, tokio, http), so let the compiler see it whole.

@@ -1,6 +1,6 @@
 # Proxy image. Build from the repository root:
 #   docker build -f build/proxy.Dockerfile -t krust-gateway-proxy:dev .
-FROM rust:1.93-bookworm AS build
+FROM rust:1.94-bookworm AS build
 RUN apt-get update && apt-get install -y --no-install-recommends cmake clang libclang-dev && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY api api
@@ -16,7 +16,7 @@ ARG TARGETPLATFORM
 # Set to limit parallel compile jobs on small machines; unset uses every core.
 ARG CARGO_BUILD_JOBS
 RUN --mount=type=cache,target=/src/proxy/target,id=gw-proxy-target-${TARGETPLATFORM} \
-    cd proxy && cargo build --release --offline --locked -p gw-proxy \
+    cd proxy && cargo build --release --offline --locked -p gw-proxy --features waf \
     && cp target/release/gw-proxy /gw-proxy
 
 # The C and C++ runtime the binary links to (BoringSSL is C++), the system
@@ -24,5 +24,7 @@ RUN --mount=type=cache,target=/src/proxy/target,id=gw-proxy-target-${TARGETPLATF
 # else: no shell and no package manager.
 FROM gcr.io/distroless/cc-debian13:nonroot
 COPY --from=build /gw-proxy /usr/local/bin/gw-proxy
+# The OWASP Core Rule Set for WAFPolicies, from build/fetch-crs.sh.
+COPY build/crs /usr/share/krust-gateway/crs
 USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/gw-proxy"]

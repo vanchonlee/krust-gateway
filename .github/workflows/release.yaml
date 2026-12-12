@@ -90,9 +90,10 @@ jobs:
       packages: write
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.93
+      - uses: dtolnay/rust-toolchain@1.94
       # build/proxy.Dockerfile builds offline from proxy/vendor.
       - run: cd proxy && cargo vendor --locked --versioned-dirs vendor >/dev/null
+      - run: build/fetch-crs.sh
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:

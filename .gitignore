@@ -4,4 +4,5 @@
 .DS_Store
 /.kind/
 /proxy/vendor/
+/build/crs/
 /.bench/

@@ -86,6 +86,8 @@ mod stream;
 mod tls;
 mod udp;
 mod upstream_tls;
+#[cfg(feature = "waf")]
+mod waf;
 
 use std::ffi::{c_int, c_long};
 use std::net::SocketAddr;
@@ -177,6 +179,9 @@ fn return_memory() {
 pub struct Snapshot {
     pub routes: Config,
     pub upstream_tls: UpstreamTlsStore,
+    /// The WAF profiles the routes name, compiled.
+    #[cfg(feature = "waf")]
+    pub waf: waf::Profiles,
 }
 
 struct GatewayProxy {
@@ -275,6 +280,36 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// limit applies below it.
 const MAX_ATTEMPTS: usize = 64;
 
+impl GatewayProxy {
+    /// Runs the rule's WAF profile on the request: the status to answer
+    /// with, or None to forward it. Without the profile compiled, or
+    /// without the waf feature, the answer is 503: the request is not
+    /// forwarded with fewer rules than its policy asks for.
+    async fn waf(&self, session: &mut Session, config: &Snapshot, profile: &gw_model::v1alpha1::WafProfile) -> Result<Option<http::StatusCode>> {
+        #[cfg(feature = "waf")]
+        {
+            let Some(w) = config.waf.get(&profile.name) else {
+                return Ok(Some(http::StatusCode::SERVICE_UNAVAILABLE));
+            };
+            let waf::Verdict::Deny { status, rules, .. } = w.inspect(session, self.port).await? else {
+                return Ok(None);
+            };
+            let req = session.req_header();
+            if w.detection_only {
+                info!("waf would deny {} {}: rules {}", req.method, req.uri.path(), rules.join(","));
+                return Ok(None);
+            }
+            info!("waf denied {} {}: rules {}", req.method, req.uri.path(), rules.join(","));
+            Ok(Some(http::StatusCode::from_u16(status).unwrap_or(http::StatusCode::FORBIDDEN)))
+        }
+        #[cfg(not(feature = "waf"))]
+        {
+            let _ = (session, config, profile);
+            Ok(Some(http::StatusCode::SERVICE_UNAVAILABLE))
+        }
+    }
+}
+
 #[async_trait]
 impl ProxyHttp for GatewayProxy {
     type CTX = Ctx;
@@ -361,6 +396,14 @@ impl ProxyHttp for GatewayProxy {
                 Ok(true)
             }
             Decision::Forward(f) => {
+                if let Some(profile) = &f.rule().waf
+                    && let Some(status) = self.waf(session, &ctx.config, profile).await?
+                {
+                    // The body may be unread: not worth reading.
+                    session.set_keepalive(None);
+                    respond(session, Response::status(status)).await?;
+                    return Ok(true);
+                }
                 // Edits to the downstream header carry over to the upstream
                 // request Pingora builds from it.
                 f.edit_request(&mut ReqHeader(session.req_header_mut()));
@@ -725,13 +768,18 @@ fn run_xds(
     first: tokio::sync::oneshot::Sender<()>,
 ) {
     let mut first = Some(first);
+    #[cfg(feature = "waf")]
+    let current = config.clone();
     // Both are built before either is stored, so a refused update changes
     // nothing.
-    let build = |res: &Resources| -> Result<(Snapshot, CertStore), String> {
+    let build = move |res: &Resources| -> Result<(Snapshot, CertStore), String> {
         let tls_tables = res.all::<TlsRouteTable>()?;
         let l4_tables = res.all::<L4RouteTable>()?;
         let listeners = res.all::<Listener>()?;
-        let routes = Config::new(res.all::<HttpRouteTable>()?, res.all::<Backend>()?, res.all::<EndpointSet>()?)
+        let http_tables = res.all::<HttpRouteTable>()?;
+        #[cfg(feature = "waf")]
+        let waf = waf::Profiles::build(&http_tables, &current.load().waf);
+        let routes = Config::new(http_tables, res.all::<Backend>()?, res.all::<EndpointSet>()?)
             .and_then(|c| c.with_tls(tls_tables))
             .and_then(|c| c.with_l4(l4_tables))
             .map_err(|e| e.to_string())?
@@ -739,7 +787,15 @@ fn run_xds(
         let certs = res.all::<Cert>()?;
         let upstream_tls = UpstreamTlsStore::new(&res.all::<Backend>()?, &certs);
         let cert_store = CertStore::new(&listeners, certs)?;
-        Ok((Snapshot { routes, upstream_tls }, cert_store))
+        Ok((
+            Snapshot {
+                routes,
+                upstream_tls,
+                #[cfg(feature = "waf")]
+                waf,
+            },
+            cert_store,
+        ))
     };
     let apply = move |res: &Resources| {
         let (snapshot, cert_store) = build(res).inspect_err(|_| {
