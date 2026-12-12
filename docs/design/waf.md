@@ -226,7 +226,12 @@ IDs (`waf would deny`).
 
 - Rules run after routing, before the request is forwarded, as in the
   experiment: a request the proxy answers itself (redirect, 404) is not
-  inspected.
+  inspected, nor one the HTTP parser rejects with 400 (a raw space, `<`,
+  `>` or `"` in the request target, which RFC 9112 and RFC 3986 do not
+  allow, or no HTTP version): such a request reaches no backend either.
+- The rules see the request target as the client sent it, before the path
+  is normalized for routing (merged slashes, decoded unreserved
+  characters, dot segments), as ModSecurity sees it in front of a server.
 - The body is read before forwarding, up to `bodyLimit`, and forwarded
   from the buffer; the backend gets nothing of a request that is denied.
   Pingora can forward a read body up to 64 KiB; a larger limit needs a
@@ -261,6 +266,22 @@ and passes 97.7% of the CRS regression tests (5,063 of 5,184); both are
 reasons to pin, to check every upgrade with `test/waf/bench.sh` and its
 regression tests, and to send fixes upstream rather than fork. The proxy
 image carries the CRS version it was tested with.
+
+`test/waf/crs-regression.sh` runs the CRS regression tests through the
+proxy as the CRS project's CI runs them against ModSecurity (paranoia
+level 4, DetectionOnly, each test checked by the rule IDs logged), request
+rules only. With CRS 4.25.0, 4,533 of 4,616 pass (98.2%), in under two
+minutes with a debug build. The 83 that fail are listed with their reason in
+`test/waf/crs-known-failures.txt`, and the script fails on any other:
+
+| Failing tests | Why |
+|---|---|
+| 46 | The engine, the same way as ModSecurity v3: CRS's own overrides for ModSecurity v3 (two, for Coraza) list them. |
+| 29 | Answered 400 by the HTTP parser before the rules run (above). |
+| 2 | Answered by the proxy before the rules run: an escaped slash redirected (307), no `Host` (404). |
+| 1 | A body over 64 KiB, not inspected. |
+| 1 | The test expects a 400 for raw spaces in the request line, which the parser accepts escaped. |
+| 4 | 922130 (a special character in a multipart part header) not matched; not yet understood. |
 
 ## Steps
 

@@ -1,7 +1,7 @@
 BIN := $(CURDIR)/bin
 MANIFEST := --manifest-path proxy/Cargo.toml
 
-.PHONY: e2e-local all tools gen check-gen lint test build images crs
+.PHONY: e2e-local e2e-waf all tools gen check-gen lint test build images crs
 
 all: gen lint test
 
@@ -45,6 +45,13 @@ build:
 # Controller, proxy and an echo backend on this machine; see test/local.
 e2e-local: build
 	test/local/run.sh
+
+# The WAF through a proxy built with it (test/waf): what it denies and
+# forwards, then the Core Rule Set's regression tests against the list of
+# known failures.
+e2e-waf: build crs
+	test/waf/e2e.sh
+	test/waf/crs-regression.sh
 
 # Container images for one platform, tagged $(IMAGE_PREFIX)krust-gateway-controller:$(TAG)
 # and $(IMAGE_PREFIX)krust-gateway-proxy:$(TAG). Nothing is pushed; releases

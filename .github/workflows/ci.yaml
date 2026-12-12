@@ -31,6 +31,7 @@ jobs:
       - run: make lint
       - run: make test
       - run: make e2e-local
+      - run: make e2e-waf
       - run: helm lint --strict charts/krust-gateway
 
   # The upstream Gateway API conformance suite on kind (test/conformance).
