@@ -35,7 +35,8 @@ chart, `install.yaml`, the GitHub Release (notes from this version's section
 of [CHANGELOG.md](CHANGELOG.md)), then an install of the published chart on
 kind, and the conformance suite against the published images, whose report
 is attached to the release. Tag `vX.Y.Z-rc.N` first to try it as a
-prerelease.
+prerelease. The release commit updates the version in `README.md` and in
+the install commands of the homepage, `site/index.html`.
 
 ## Guidelines
 
