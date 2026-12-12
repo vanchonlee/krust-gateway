@@ -154,9 +154,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 	var secrets corev1.SecretList
 	var policies gwv1.BackendTLSPolicyList
 	var configMaps corev1.ConfigMapList
+	var wafPolicies paramsv1.WAFPolicyList
 	lists := []client.ObjectList{&gateways, &routes, &services, &namespaces, &slices, &secrets, &configMaps}
 	if r.Kinds.BackendTLSPolicy {
 		lists = append(lists, &policies)
+	}
+	if r.Kinds.WAFPolicy {
+		lists = append(lists, &wafPolicies)
 	}
 	if r.Kinds.GRPCRoute {
 		lists = append(lists, &grpcRoutes)
@@ -197,6 +201,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 	}
 	for i := range policies.Items {
 		in.BackendTLSPolicies = append(in.BackendTLSPolicies, &policies.Items[i])
+	}
+	for i := range wafPolicies.Items {
+		in.WAFPolicies = append(in.WAFPolicies, &wafPolicies.Items[i])
 	}
 	for i := range configMaps.Items {
 		cm := &configMaps.Items[i]
@@ -246,6 +253,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 	tcpRouteStatus := map[types.NamespacedName][]compile.ParentStatus{}
 	udpRouteStatus := map[types.NamespacedName][]compile.ParentStatus{}
 	policyStatus := map[types.NamespacedName][]policyAncestor{}
+	wafStatus := map[types.NamespacedName][]policyAncestor{}
 	setStatus := map[types.NamespacedName]listenerSetResult{}
 	var errs []error
 	for i := range gateways.Items {
@@ -287,6 +295,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 		}
 		gin := in
 		gin.Gateway = gw
+		gin.WAF = settings.waf
 		out := compile.Compile(gin)
 		eps := compile.EndpointSets(out.Backends, in.Services, sliceList)
 		if err := Publish(r.Cache, gw.Namespace+"/"+gw.Name, out, eps); err != nil {
@@ -310,6 +319,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 		}
 		for k, v := range out.PolicyStatuses {
 			policyStatus[k] = append(policyStatus[k], policyAncestor{gateway: gw, conditions: v})
+		}
+		for k, v := range out.WAFPolicyStatuses {
+			wafStatus[k] = append(wafStatus[k], policyAncestor{gateway: gw, conditions: v})
 		}
 
 		if !lead {
@@ -411,6 +423,18 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 		p.Status.Ancestors = ancestors
 		if err := retryable(r.Status().Update(ctx, p), &requeue); err != nil {
 			errs = append(errs, fmt.Errorf("backendtlspolicy %s/%s status: %w", p.Namespace, p.Name, err))
+		}
+	}
+	for i := range wafPolicies.Items {
+		p := wafPolicies.Items[i].DeepCopy()
+		ours := wafStatus[types.NamespacedName{Namespace: p.Namespace, Name: p.Name}]
+		ancestors := policyAncestors(p.Status.Ancestors, ours, r.ControllerName, p.Generation)
+		if equality.Semantic.DeepEqual(ancestors, p.Status.Ancestors) || (len(ancestors) == 0 && len(p.Status.Ancestors) == 0) {
+			continue
+		}
+		p.Status.Ancestors = ancestors
+		if err := retryable(r.Status().Update(ctx, p), &requeue); err != nil {
+			errs = append(errs, fmt.Errorf("wafpolicy %s/%s status: %w", p.Namespace, p.Name, err))
 		}
 	}
 

@@ -38,6 +38,8 @@ type Kinds struct {
 	// GatewayParameters is this controller's own CRD (gateway.krust.io);
 	// without it a parametersRef to it is refused.
 	GatewayParameters bool
+	// WAFPolicy is this controller's own CRD too.
+	WAFPolicy bool
 }
 
 // Required kinds; the controller cannot work without them.
@@ -96,6 +98,7 @@ func DetectKinds(d discovery.DiscoveryInterface) (Kinds, error) {
 	default:
 		for _, r := range params.APIResources {
 			k.GatewayParameters = k.GatewayParameters || r.Name == "gatewayparameters"
+			k.WAFPolicy = k.WAFPolicy || r.Name == "wafpolicies"
 		}
 	}
 	return k, nil
@@ -128,6 +131,9 @@ func (k Kinds) watched() []client.Object {
 	}
 	if k.GatewayParameters {
 		objs = append(objs, &paramsv1.GatewayParameters{})
+	}
+	if k.WAFPolicy {
+		objs = append(objs, &paramsv1.WAFPolicy{})
 	}
 	// ConfigMaps hold the CA bundles of BackendTLSPolicies and of Gateway
 	// client certificate validation.
@@ -201,6 +207,10 @@ func (k Kinds) CacheOptions(gatewayNamespaces, backendNamespaces []string) cache
 	}
 	if k.UDPRoute {
 		opts.ByObject[&gwv1.UDPRoute{}] = cache.ByObject{Namespaces: gw}
+	}
+	// WAFPolicies are in the namespaces of what they target.
+	if k.WAFPolicy {
+		opts.ByObject[&paramsv1.WAFPolicy{}] = cache.ByObject{Namespaces: gw}
 	}
 	return opts
 }

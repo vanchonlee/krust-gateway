@@ -30,6 +30,9 @@ type proxySettings struct {
 	// Unset: the proxy's defaults.
 	escapedSlashes      paramsv1.PathEscapedSlashAction
 	disableMergeSlashes *bool
+
+	// waf: WAFPolicies apply (spec.waf is set).
+	waf bool
 }
 
 // escapedSlashesWords are GW_ESCAPED_SLASHES for each action.
@@ -102,6 +105,9 @@ func (s *proxySettings) apply(p *paramsv1.GatewayParametersSpec) {
 		if svc.LoadBalancerClass != nil {
 			s.loadBalancerClass = svc.LoadBalancerClass
 		}
+	}
+	if p.WAF != nil {
+		s.waf = true
 	}
 	if path := p.Path; path != nil {
 		if path.EscapedSlashesAction != nil {

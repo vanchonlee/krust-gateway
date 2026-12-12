@@ -18,6 +18,7 @@ import (
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
 	gwv1beta1 "sigs.k8s.io/gateway-api/apis/v1beta1"
 
+	paramsv1 "github.com/vanchonlee/krust-gateway/controller/api/v1alpha1"
 	"github.com/vanchonlee/krust-gateway/controller/internal/compile"
 	"github.com/vanchonlee/krust-gateway/controller/internal/controller"
 	"github.com/vanchonlee/krust-gateway/controller/internal/xds"
@@ -34,7 +35,8 @@ type world struct {
 // Objects of other kinds are skipped.
 func loadStatic(paths []string) (*world, error) {
 	scheme := runtime.NewScheme()
-	for _, add := range []func(*runtime.Scheme) error{corev1.AddToScheme, discoveryv1.AddToScheme, gwv1.Install, gwv1beta1.Install} {
+	for _, add := range []func(*runtime.Scheme) error{corev1.AddToScheme, discoveryv1.AddToScheme, gwv1.Install, gwv1beta1.Install,
+		paramsv1.AddToScheme} {
 		if err := add(scheme); err != nil {
 			return nil, err
 		}
@@ -84,6 +86,11 @@ func loadStatic(paths []string) (*world, error) {
 				w.in.TCPRoutes = append(w.in.TCPRoutes, o)
 			case *gwv1.UDPRoute:
 				w.in.UDPRoutes = append(w.in.UDPRoutes, o)
+			// Static mode has no GatewayParameters: a WAFPolicy turns the
+			// WAF on for every Gateway.
+			case *paramsv1.WAFPolicy:
+				w.in.WAFPolicies = append(w.in.WAFPolicies, o)
+				w.in.WAF = true
 			case *gwv1.BackendTLSPolicy:
 				w.in.BackendTLSPolicies = append(w.in.BackendTLSPolicies, o)
 			case *corev1.ConfigMap:
@@ -159,6 +166,12 @@ func logStatus(node string, out compile.Output) {
 						"status", c.Status, "reason", c.Reason, "message", c.Message)
 				}
 			}
+		}
+	}
+	for p, conds := range out.WAFPolicyStatuses {
+		for _, c := range conds {
+			slog.Info("wafpolicy", "gateway", node, "policy", p.String(), "condition", c.Type,
+				"status", c.Status, "reason", c.Reason, "message", c.Message)
 		}
 	}
 	slog.Info("published", "gateway", node, "listeners", len(out.Listeners),

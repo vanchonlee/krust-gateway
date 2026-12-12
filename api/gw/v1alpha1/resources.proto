@@ -119,6 +119,43 @@ message HttpRule {
   Timeouts timeouts = 5;
   Retry retry = 6;
   SessionPersistence session_persistence = 7;
+  // Web application firewall rules run on the rule's requests before they
+  // are forwarded; unset for none.
+  WafProfile waf = 8;
+}
+
+// WafProfile is the effective WAFPolicy of a rule: which OWASP Core Rule
+// Set rules run, and what a match does. The proxy builds the rule set from
+// these fields; no directive text comes from the controller.
+message WafProfile {
+  // Names the profile by its content: equal profiles have equal names, and
+  // the proxy compiles each name once.
+  string name = 1;
+  // Log what the rules find, deny nothing.
+  bool detection_only = 2;
+  // CRS paranoia level, 1 to 4.
+  uint32 paranoia_level = 3;
+  // Technologies whose rules are left out: the backend does not run them.
+  repeated WafTechnology without = 4;
+  repeated WafExclusion exclusions = 5;
+}
+
+enum WafTechnology {
+  WAF_TECHNOLOGY_UNSPECIFIED = 0;
+  WAF_TECHNOLOGY_SQL = 1;
+  WAF_TECHNOLOGY_PHP = 2;
+  WAF_TECHNOLOGY_JAVA = 3;
+  WAF_TECHNOLOGY_NODEJS = 4;
+  WAF_TECHNOLOGY_UNIX = 5;
+  WAF_TECHNOLOGY_WINDOWS = 6;
+}
+
+// WafExclusion leaves rules out, by ID or tag: for the whole request, or for
+// one target when target is set ("ARGS:q", "REQUEST_HEADERS:x-token").
+message WafExclusion {
+  repeated uint32 rule_ids = 1;
+  repeated string tags = 2;
+  string target = 3;
 }
 
 // RouteRef points back to the route, for status, metrics and "explain".
