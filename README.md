@@ -175,6 +175,7 @@ Per-feature detail and where each piece lives: [docs/conformance.md](docs/confor
 | `test/bench` | | Data plane benchmark on kind, also runnable against Envoy Gateway. |
 | `charts/krust-gateway` | Helm | The controller chart and the `gateway.krust.io` CRDs; releases also render it to `install.yaml`. |
 | `build`, `deploy/kind` | | Dockerfiles; a smoke-test Gateway. |
+| `site` | HTML | The homepage, [gateway.krust.io](https://gateway.krust.io). |
 | `.github/workflows` | | CI (conformance on main), and the release: images, chart, `install.yaml` and the conformance report. |
 
 ## Build
