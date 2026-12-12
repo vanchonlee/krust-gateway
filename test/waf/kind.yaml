@@ -1,0 +1,116 @@
+# The WAF on a cluster: a Gateway whose GatewayParameters turn it on, an
+# echo backend, routes and WAFPolicies. test/waf/kind.sh applies it.
+apiVersion: v1
+kind: Namespace
+metadata: {name: waf}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {namespace: waf, name: echo}
+spec:
+  selector: {matchLabels: {app: echo}}
+  template:
+    metadata: {labels: {app: echo}}
+    spec:
+      containers:
+      - name: echo
+        image: registry.k8s.io/gateway-api/conformance/echo-basic:v0.2.0
+        env:
+        - {name: POD_NAME, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
+        - {name: NAMESPACE, valueFrom: {fieldRef: {fieldPath: metadata.namespace}}}
+        ports: [{containerPort: 3000}]
+---
+apiVersion: v1
+kind: Service
+metadata: {namespace: waf, name: echo}
+spec:
+  selector: {app: echo}
+  ports: [{name: http, port: 8080, targetPort: 3000}]
+---
+apiVersion: gateway.krust.io/v1alpha1
+kind: GatewayParameters
+metadata: {namespace: waf, name: waf}
+spec:
+  replicas: 1
+  waf: {ruleSet: CoreRuleSet}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata: {namespace: waf, name: edge}
+spec:
+  gatewayClassName: krust
+  infrastructure:
+    parametersRef: {group: gateway.krust.io, kind: GatewayParameters, name: waf}
+  listeners:
+  - {name: http, port: 80, protocol: HTTP}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: {namespace: waf, name: app}
+spec:
+  parentRefs: [{name: edge}]
+  hostnames: [waf.example.com]
+  rules:
+  - name: api
+    matches: [{path: {type: PathPrefix, value: /api}}]
+    backendRefs: [{name: echo, port: 8080}]
+  - name: search
+    matches: [{path: {type: PathPrefix, value: /search}}]
+    backendRefs: [{name: echo, port: 8080}]
+  - name: watch
+    matches: [{path: {type: PathPrefix, value: /watch}}]
+    backendRefs: [{name: echo, port: 8080}]
+  - name: web
+    matches: [{path: {type: PathPrefix, value: /}}]
+    backendRefs: [{name: echo, port: 8080}]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: {namespace: waf, name: legacy}
+spec:
+  parentRefs: [{name: edge}]
+  hostnames: [legacy.example.com]
+  rules:
+  - backendRefs: [{name: echo, port: 8080}]
+---
+apiVersion: gateway.krust.io/v1alpha1
+kind: WAFPolicy
+metadata: {namespace: waf, name: edge}
+spec:
+  targetRefs: [{group: gateway.networking.k8s.io, kind: Gateway, name: edge}]
+---
+apiVersion: gateway.krust.io/v1alpha1
+kind: WAFPolicy
+metadata: {namespace: waf, name: api}
+spec:
+  targetRefs: [{group: gateway.networking.k8s.io, kind: HTTPRoute, name: app, sectionName: api}]
+  technologies: [SQL, Java, Unix]
+---
+apiVersion: gateway.krust.io/v1alpha1
+kind: WAFPolicy
+metadata: {namespace: waf, name: search}
+spec:
+  targetRefs: [{group: gateway.networking.k8s.io, kind: HTTPRoute, name: app, sectionName: search}]
+  exclusions:
+  - {tags: [attack-sqli], target: "ARGS:q"}
+---
+apiVersion: gateway.krust.io/v1alpha1
+kind: WAFPolicy
+metadata: {namespace: waf, name: watch}
+spec:
+  targetRefs: [{group: gateway.networking.k8s.io, kind: HTTPRoute, name: app, sectionName: watch}]
+  mode: DetectionOnly
+---
+apiVersion: gateway.krust.io/v1alpha1
+kind: WAFPolicy
+metadata: {namespace: waf, name: legacy}
+spec:
+  targetRefs: [{group: gateway.networking.k8s.io, kind: HTTPRoute, name: legacy}]
+  mode: Disabled
+---
+# A rule the route does not have: TargetNotFound.
+apiVersion: gateway.krust.io/v1alpha1
+kind: WAFPolicy
+metadata: {namespace: waf, name: typo}
+spec:
+  targetRefs: [{group: gateway.networking.k8s.io, kind: HTTPRoute, name: app, sectionName: apii}]

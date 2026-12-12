@@ -27,6 +27,22 @@ Security:
   `:authority` or the URL of the request were refused already, by
   Pingora; `make e2e-local` now checks that they stay so.
 
+Added (experimental):
+
+- **A web application firewall**: the OWASP Core Rule Set 4.25.0, run in
+  the proxy by zentinel-modsec, before the request is forwarded.
+  `GatewayParameters.spec.waf` turns it on for a Gateway; a `WAFPolicy`
+  (`gateway.krust.io`) on a Gateway, one of its listeners, an HTTPRoute or
+  GRPCRoute, or one of their rules chooses the mode (`Enforce`,
+  `DetectionOnly`, `Disabled`), the paranoia level, the technologies of the
+  backend (rules for the others are left out) and exclusions. The most
+  specific policy applies whole (GEP-713 Atomic defaults); status is in
+  `status.ancestors`. The request line, headers and a body of at most
+  64 KiB are inspected; a longer body is forwarded uninspected. At most 8
+  different settings per Gateway. The proxy image is built with the `waf`
+  feature and ships the rule set; a proxy without it answers 503 to rules
+  with a policy. See [docs/design/waf.md](docs/design/waf.md).
+
 ## v0.6.1 (2026-12-11)
 
 Security:

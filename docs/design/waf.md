@@ -1,0 +1,288 @@
+# Design: web application firewall
+
+Status: proposal, on the `waf-experiment` branch. Nothing here is released.
+
+## Goal
+
+Inspect HTTP requests with the OWASP Core Rule Set (CRS) in the proxy, and let
+each team say, next to its HTTPRoute, what its backend is, so that a route
+runs only the rules that concern it.
+
+Not goals, for now: inspecting responses (it would buffer them, which breaks
+streaming, gRPC streams and large downloads), rules written by route owners
+(see [Who writes what](#who-writes-what)), and detection outside the request
+path (log analysis, IP reputation).
+
+## What the experiment measured
+
+The proxy built with `--features waf` (`proxy/crates/gw-proxy/src/waf.rs`),
+`zentinel-modsec` 0.19.0, CRS 4.25.0, one proxy thread at 2,000 requests a
+second on a 4-core, 8-thread machine (`test/waf/bench.sh`):
+
+| Request | No rules | All of CRS | CRS without 933, 941, 942, 943, 944 |
+|---|---|---|---|
+| `GET /products?category=books` | 175 µs | 293 µs | 305 µs |
+| Form `POST` | 178 µs | 264 µs | 239 µs |
+| JSON `POST` | 199 µs | 285 µs | 252 µs |
+| SQL injection in the query | 167 µs | 342 µs (403) | 270 µs (passes) |
+
+CPU time of the proxy per request, one run each; differences under about
+10 µs are noise. No clean request was denied, every attack request was.
+
+Compiling the rules, measured in a separate program with the same engine:
+all of CRS (698 rules) takes 100 to 180 ms and 14 to 42 MiB (the first copy
+costs most); the reduced set (340 rules) 70 ms and 4 to 18 MiB.
+
+What follows from it:
+
+- The rule set costs 86 to 118 µs per clean request, about 40% of what a
+  core can serve.
+- Leaving out the rule files a backend does not need saves about a third of
+  that for requests with a body, and nothing measurable for a short GET.
+  Choosing rules by route is worth it for false positives and ownership
+  more than for speed.
+- Each distinct set of rules a proxy holds costs about 15 MiB. Their number
+  needs a limit.
+
+## API
+
+Two resources, following the Gateway API split between the platform and the
+application teams.
+
+### Turning the WAF on: GatewayParameters
+
+The rules a proxy can run, and how much of a request it reads, are part of
+the proxy's infrastructure: they change its memory and need it restarted.
+They go in the existing `GatewayParameters`, referenced from
+`GatewayClass.spec.parametersRef` or `Gateway.spec.infrastructure.parametersRef`
+as today ([GEP-1867](https://gateway-api.sigs.k8s.io/geps/gep-1867/): "It is
+generally recommended that GatewayClass provides defaults that can be
+overridden by a Gateway").
+
+```yaml
+apiVersion: gateway.krust.io/v1alpha1
+kind: GatewayParameters
+metadata: {namespace: infra, name: edge}
+spec:
+  waf:
+    ruleSet: CoreRuleSet   # the CRS version shipped in the proxy image
+    bodyLimit: 64Ki
+```
+
+Without `waf`, the proxy loads no engine and no route pays for one. A
+`WAFPolicy` that applies to such a Gateway is not accepted (see Status).
+
+### Choosing rules: WAFPolicy
+
+An implementation-specific policy as [GEP-713](https://gateway-api.sigs.k8s.io/geps/gep-713/)
+describes it, in `gateway.krust.io/v1alpha1`:
+
+```yaml
+# Platform: the default for every route of the Gateway.
+apiVersion: gateway.krust.io/v1alpha1
+kind: WAFPolicy
+metadata: {namespace: infra, name: edge}
+spec:
+  targetRefs:
+  - {group: gateway.networking.k8s.io, kind: Gateway, name: edge}
+  mode: Enforce
+  paranoiaLevel: 1
+---
+# Application team: what its backend is.
+apiVersion: gateway.krust.io/v1alpha1
+kind: WAFPolicy
+metadata: {namespace: shop, name: api}
+spec:
+  targetRefs:
+  - {group: gateway.networking.k8s.io, kind: HTTPRoute, name: api}
+  mode: Enforce
+  paranoiaLevel: 1
+  technologies: [SQL, NodeJS]
+  exclusions:
+  - ruleIDs: [942100]
+    target: ARGS:search
+```
+
+Fields of the spec proper:
+
+| Field | Meaning |
+|---|---|
+| `mode` | `Enforce` (deny what the rules deny), `DetectionOnly` (log only) or `Disabled` (not `Off`, which YAML reads as `false`). |
+| `paranoiaLevel` | CRS paranoia level, 1 to 4 (default 1). |
+| `technologies` | What the backend runs, from the list in [Technologies](#technologies). Rules for a technology not listed are left out; all other rules run. Unset: every rule runs. |
+| `exclusions` | Rules left out, by ID or tag, for the whole request or one target (`ARGS:name`, `REQUEST_HEADERS:name`, `REQUEST_COOKIES:name`): the CRS way to handle a known false positive, without writing rules. |
+
+Following GEP-713:
+
+- **`targetRefs`** (required) of `LocalPolicyTargetReferenceWithSectionName`:
+  a `Gateway` (a listener with `sectionName`), an `HTTPRoute` or a
+  `GRPCRoute` (a named rule with `sectionName`), in the policy's namespace.
+  GEP-713 discourages targets in other namespaces and asks for an explicit
+  `namespace` field if a policy allows them; this one does not.
+- **Merge**: the policy targets more than one kind, so by default it MUST
+  use **Atomic defaults**: the more specific policy wins whole ("the
+  effective policy is set to equal to the spec proper of the policy attached
+  to the `HTTPRoute`"). A route's policy that sets only `technologies`
+  therefore also takes `mode` and `paranoiaLevel` from its own defaults, not
+  from the Gateway's. **Patch defaults** (the route's fields over the
+  Gateway's, RFC 7386) is useful for exactly that and can come later as
+  `mergeType: PatchDefaults`, the field Envoy Gateway uses for the same
+  choice; GEP-713 marks it Experimental.
+- **Conflicts**: two policies of this kind on the same target: the older
+  one wins, the other gets `Accepted=False`, reason `Conflicted`.
+- **Status**: `status.ancestors`, the upstream `PolicyAncestorStatus`, one
+  entry per Gateway, with `Accepted` (reasons `Accepted`, `Conflicted`,
+  `Invalid`, `TargetNotFound`). A policy whose Gateway has no `waf` in its
+  parameters is `Accepted=False`, reason `Invalid`, saying so.
+
+### Technologies
+
+Peers offer the same choice with coarser or finer lists: AWS WAF as rule
+groups to add (SQL database, Linux, POSIX, Windows, PHP, WordPress), Azure
+WAF and Cloud Armor as CRS rule groups to turn off (SQLi, PHP, Java,
+NodeJS...), F5 WAF as `server-technologies` that add signature sets. The
+list here follows what CRS can tell apart: its request rules carry
+`language-*`, `platform-*` and `attack-*` tags, and only these select a
+useful number of them (CRS 4.25.0):
+
+| Technology | CRS rules (tag) | Files |
+|---|---|---|
+| `SQL` | 60 (`attack-sqli`) | 942 |
+| `PHP` | 22 (`language-php`) | 933, 934 |
+| `Java` | 14 (`language-java`) | 944 |
+| `NodeJS` | 9 (`platform-nodejs`, `language-javascript`) | 934, 941 |
+| `Unix` | 36 (`platform-unix`, `language-shell`) | 932 |
+| `Windows` | 9 (`platform-windows`, `language-powershell`) | 920, 932 |
+
+About 150 of the 507 request rules; the others (protocol, XSS, file
+inclusion, generic attacks, scoring) are `-multi` and run on every route.
+Ruby, Perl, ASP.NET, IIS, Tomcat and Apache have one to three rules each and
+are not worth an entry. `SQL` covers the NoSQL rules too, since CRS keeps
+them in the same file and tag.
+
+`Unix` and `Windows` are the backend's operating system, as AWS WAF's
+Linux, POSIX and Windows groups are: the command injection rules concern
+any backend that may run a command, not only one written in a shell.
+
+### Who writes what
+
+- Raw ModSecurity directives are not part of `WAFPolicy`. A rule can carry
+  `ctl:` actions that turn the engine off or change other rules for the
+  whole request, so whoever may write a route's policy could weaken more
+  than the route. That is the same line as in `SECURITY.md`: who may create
+  a route is trusted with less than who runs the Gateway.
+- `exclusions` take rule IDs (numbers), tags and target names checked
+  against a fixed pattern, both in the CRD (CEL) and in the proxy, so that
+  nothing a user writes ends up as directive syntax.
+- A route owner can set `mode: Disabled` for their route. The GEP-713 answer for
+  a platform that must prevent that is the **Atomic overrides** strategy (a
+  Gateway policy that wins over the routes' policies), Experimental there;
+  until it is implemented, `SECURITY.md` says that a route's owner can turn
+  the WAF off for that route.
+
+## From controller to proxy
+
+`api/gw/v1alpha1/resources.proto` gets:
+
+```proto
+message HttpRule {
+  ...
+  WafProfile waf = 8;           // absent: no inspection
+}
+message WafProfile {
+  string name = 1;              // a hash of the rest: equal profiles are one
+  bool detection_only = 2;
+  uint32 paranoia_level = 3;
+  repeated WafTechnology without = 4;  // technologies not listed
+  repeated WafExclusion exclusions = 5;
+}
+```
+
+The controller computes the effective policy of each route rule (Gateway,
+listener, route, route rule, by the merge strategy), sends each distinct one
+once, and names it in the rules it applies to. Structured fields rather than
+directives: the proxy builds the directives from fixed templates.
+
+The proxy compiles a profile when it first sees it, on its xDS thread,
+and keeps it while some rule names it. A new configuration takes effect
+once its profiles are compiled (100 to 200 ms each), so no request is
+routed by a rule whose profile is not ready. A rule whose profile did not
+compile, or a proxy built without the `waf` feature, answers 503: a request
+is never forwarded with fewer rules than its policy asks for. More than 8
+profiles on one Gateway (about 120 MiB) are refused: the controller reports
+the policies beyond it `Accepted=False` (`Invalid`), oldest first kept.
+
+The technologies become `SecRuleRemoveById` for each rule none of whose
+technology tags is listed, computed from the tags in the CRS files the
+proxy ships: six CRS rules are tagged both Unix and Windows, so removing by
+tag would drop them when either is left out. Exclusions become
+`SecRuleRemoveById`/`ByTag` or, with a target, `SecRuleUpdateTargetById`/
+`ByTag` with `!target`; the proxy checks tags and targets against the CRD's
+patterns again before it writes them. `DetectionOnly` runs the engine in
+blocking mode and the proxy forwards what it would deny, logging the rule
+IDs (`waf would deny`).
+
+## In the proxy
+
+- Rules run after routing, before the request is forwarded, as in the
+  experiment: a request the proxy answers itself (redirect, 404) is not
+  inspected.
+- The body is read before forwarding, up to `bodyLimit`, and forwarded
+  from the buffer; the backend gets nothing of a request that is denied.
+  Pingora can forward a read body up to 64 KiB; a larger limit needs a
+  buffer of our own.
+- A body over the limit, or of unknown length: its first `bodyLimit`
+  bytes are inspected and the rest is forwarded uninspected, unless
+  `GatewayParameters.spec.waf.oversizedBody` is `Deny` (413). This is the
+  default of the WAFs in front of an application: AWS WAF inspects the
+  first 8 or 16 KB and continues (`OversizeHandling: CONTINUE`), Cloud
+  Armor the first 8 to 64 KB, Azure WAF the first 128 KB (the inspection
+  limit, set apart from size enforcement), Cloudflare 128 KB on Enterprise
+  with the origin getting the whole body. ModSecurity's and Coraza's
+  recommended configurations deny instead (`SecRequestBodyLimitAction
+  Reject`), but at 12.5 MB, which ordinary requests do not reach; Coraza's
+  recommended file warns that inspecting only part is a way around the
+  rules. Since a long
+  enough body passes uninspected by default, `oversizedBody: Deny` exists
+  for routes that never take large bodies.
+- Inspecting the first part of a longer body means holding its first chunks
+  in the body filter and forwarding them once the rules have run, rather
+  than Pingora's 64 KiB retry buffer, which the experiment uses and which
+  only works for a body that fits in it whole.
+- Responses are not inspected.
+- Metrics: requests inspected, denied and detected, by route; the denied
+  request's rule IDs in the access log.
+
+## Engine
+
+`zentinel-modsec`, pinned to one version, behind a small trait of our own,
+so that it can be replaced. It is young (13 minor versions in three weeks)
+and passes 97.7% of the CRS regression tests (5,063 of 5,184); both are
+reasons to pin, to check every upgrade with `test/waf/bench.sh` and its
+regression tests, and to send fixes upstream rather than fork. The proxy
+image carries the CRS version it was tested with.
+
+## Steps
+
+1. `GatewayParameters.spec.waf`, `WAFPolicy` with `targetRefs` and `mode`,
+   Atomic defaults, status; the proxy compiles one profile per mode.
+   Done on branch `waf-experiment`.
+2. `paranoiaLevel`, `technologies`, `exclusions`; profile limit (done);
+   metrics (not yet).
+3. Inspecting the first part of a longer body, `bodyLimit` over 64 KiB,
+   `oversizedBody`.
+4. `mergeType: PatchDefaults`; Atomic overrides for the platform.
+
+## Not now: a policy on a Service
+
+Saying "this backend uses SQL" once on its Service, rather than on each
+route to it, has precedents: GKE attaches Cloud Armor to a Service
+(`GCPBackendPolicy`), and Gateway API's own `BackendTLSPolicy` and NGINX
+Gateway Fabric's `UpstreamSettingsPolicy` target a Service. In the GEP-713
+hierarchy (`GatewayClass` > `Gateway` > `HTTPRoute` > `Backend`) the
+Service is the most specific level, so under Atomic defaults its policy
+would win over the route's and the Gateway's: whoever owns a Service could
+turn the WAF off for every route to it, in every Gateway. And a backend is
+not what a request reaches the WAF through: two routes to one Service can
+take different input. Routes first; a Service target can come later, for
+`technologies` only, if it is asked for.

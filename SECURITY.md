@@ -64,6 +64,12 @@ The project is pre-1.0: fixes go to the latest release only.
 
 ## Scope notes
 
+- The WAF (experimental) leaves a request body over 64 KiB, or of unknown
+  length, uninspected, as cloud WAFs do past their limits. And whoever may
+  write a WAFPolicy in a route's namespace can set `mode: Disabled` for
+  that route: under GEP-713 Atomic defaults the most specific policy wins.
+  Limit who may write WAFPolicies with RBAC.
+
 - The proxy's metrics port (9091) needs no authentication and shows route
   and backend names. Limit who can reach it with a NetworkPolicy if that
   matters in your cluster.

@@ -1,0 +1,100 @@
+# One Gateway, routes and WAFPolicies, for test/waf/e2e.sh. The backend is
+# test/local/echo.py on 127.0.0.1:9001.
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata: {namespace: web, name: edge}
+spec:
+  gatewayClassName: krust
+  listeners:
+  - {name: http, port: 8080, protocol: HTTP}
+---
+apiVersion: v1
+kind: Service
+metadata: {namespace: web, name: echo}
+spec:
+  ports: [{name: http, port: 80, targetPort: 9001}]
+---
+apiVersion: discovery.k8s.io/v1
+kind: EndpointSlice
+metadata:
+  namespace: web
+  name: echo-1
+  labels: {kubernetes.io/service-name: echo}
+addressType: IPv4
+ports: [{name: http, port: 9001}]
+endpoints:
+- addresses: [127.0.0.1]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: {namespace: web, name: app, creationTimestamp: "2026-01-01T00:00:00Z"}
+spec:
+  parentRefs: [{name: edge}]
+  hostnames: [waf.example.com]
+  rules:
+  - name: api
+    matches: [{path: {type: PathPrefix, value: /api}}]
+    backendRefs: [{name: echo, port: 80}]
+  - name: search
+    matches: [{path: {type: PathPrefix, value: /search}}]
+    backendRefs: [{name: echo, port: 80}]
+  - name: watch
+    matches: [{path: {type: PathPrefix, value: /watch}}]
+    backendRefs: [{name: echo, port: 80}]
+  - name: web
+    matches: [{path: {type: PathPrefix, value: /}}]
+    backendRefs: [{name: echo, port: 80}]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: {namespace: web, name: legacy, creationTimestamp: "2026-01-01T00:00:00Z"}
+spec:
+  parentRefs: [{name: edge}]
+  hostnames: [legacy.example.com]
+  rules:
+  - backendRefs: [{name: echo, port: 80}]
+---
+# Every route of the Gateway: the Core Rule Set at paranoia level 1.
+apiVersion: gateway.krust.io/v1alpha1
+kind: WAFPolicy
+metadata: {namespace: web, name: edge, creationTimestamp: "2026-01-01T00:00:00Z"}
+spec:
+  targetRefs: [{group: gateway.networking.k8s.io, kind: Gateway, name: edge}]
+---
+# The api rule's backend is Java on Unix with SQL.
+apiVersion: gateway.krust.io/v1alpha1
+kind: WAFPolicy
+metadata: {namespace: web, name: api, creationTimestamp: "2026-01-01T00:00:00Z"}
+spec:
+  targetRefs: [{group: gateway.networking.k8s.io, kind: HTTPRoute, name: app, sectionName: api}]
+  technologies: [SQL, Java, Unix]
+---
+# The search rule's q is free text: the SQL rules do not look at it.
+apiVersion: gateway.krust.io/v1alpha1
+kind: WAFPolicy
+metadata: {namespace: web, name: search, creationTimestamp: "2026-01-01T00:00:00Z"}
+spec:
+  targetRefs: [{group: gateway.networking.k8s.io, kind: HTTPRoute, name: app, sectionName: search}]
+  exclusions:
+  - {tags: [attack-sqli], target: "ARGS:q"}
+---
+apiVersion: gateway.krust.io/v1alpha1
+kind: WAFPolicy
+metadata: {namespace: web, name: watch, creationTimestamp: "2026-01-01T00:00:00Z"}
+spec:
+  targetRefs: [{group: gateway.networking.k8s.io, kind: HTTPRoute, name: app, sectionName: watch}]
+  mode: DetectionOnly
+---
+apiVersion: gateway.krust.io/v1alpha1
+kind: WAFPolicy
+metadata: {namespace: web, name: legacy, creationTimestamp: "2026-01-01T00:00:00Z"}
+spec:
+  targetRefs: [{group: gateway.networking.k8s.io, kind: HTTPRoute, name: legacy}]
+  mode: Disabled
+---
+# A newer policy for a target that already has one: Conflicted.
+apiVersion: gateway.krust.io/v1alpha1
+kind: WAFPolicy
+metadata: {namespace: web, name: legacy-too, creationTimestamp: "2026-01-02T00:00:00Z"}
+spec:
+  targetRefs: [{group: gateway.networking.k8s.io, kind: HTTPRoute, name: legacy}]

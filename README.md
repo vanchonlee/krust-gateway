@@ -145,6 +145,7 @@ and `PROXY_IMAGE` make it use given images instead. It only ever uses
 | Proxy | Prometheus metrics ([the list](docs/metrics.md)), JSON access log, an `X-Request-Id` on every request (in the access log as `request_id`), in-flight limit sized from the container's memory, and limits on client connections: how many, how long without a request, how slow, how large a header ([what is in place](SECURITY.md#what-is-in-place)). |
 | Availability | 2 proxies per Gateway by default, rolled out surge-first, spread over nodes and zones, with a PodDisruptionBudget; a stopping proxy drains instead of refusing connections. Controller replicas with leader election, all serving xDS. |
 | Per-Gateway settings | `GatewayParameters` (`gateway.krust.io`): proxy replicas, resources, placement, Service type and path normalization; see [Configuration](#per-gateway-gatewayparameters). |
+| WAF (experimental) | OWASP Core Rule Set in the proxy, chosen per Gateway, listener, route or route rule by a `WAFPolicy`; see [WAF](#waf-experimental). |
 | Not yet | ExternalAuth (rules using it answer 500), session persistence, GatewayListenerFilters, address routability, ClusterTrustBundle. |
 
 Per-feature detail and where each piece lives: [docs/conformance.md](docs/conformance.md).
@@ -161,7 +162,7 @@ Per-feature detail and where each piece lives: [docs/conformance.md](docs/confor
 | `controller/internal/xds` | Go | Delta xDS server on go-control-plane, one `LinearCache` per Gateway and type. |
 | `controller/internal/xdsauth` | Go | xDS security: CA and server certificate, ServiceAccount token check bound to the node ID. |
 | `controller/internal/controller` | Go | Watches the cluster, provisions proxies, writes status. |
-| `controller/api/v1alpha1` | Go | The `gateway.krust.io` API (GatewayParameters); its CRD is generated into the chart. |
+| `controller/api/v1alpha1` | Go | The `gateway.krust.io` API (GatewayParameters, WAFPolicy); its CRDs are generated into the chart. |
 | `controller/cmd/gw-controller` | Go | Controller binary. |
 | `controller/gen` | Go | Generated from `api/`. Committed; `make check-gen` keeps it in sync. |
 | `proxy/crates/gw-model` | Rust | Types generated from `api/` at build time (protox, no protoc needed). |
@@ -272,6 +273,32 @@ gRPC requests are answered 400 instead. `RejectRequest` answers 400 to
 all, `UnescapeAndForward` routes the decoded path, and `KeepUnchanged`
 leaves the escapes alone, for backends that need `%2F` kept as data, at
 the cost of that protection.
+
+### WAF (experimental)
+
+`spec.waf: {ruleSet: CoreRuleSet}` in a Gateway's GatewayParameters lets `WAFPolicy` objects apply
+to it. A WAFPolicy targets the Gateway, a listener (`sectionName`), an
+HTTPRoute or GRPCRoute, or a named rule, in its own namespace; for each
+route rule the most specific policy applies whole, and of two for the same
+target the older one:
+
+```yaml
+apiVersion: gateway.krust.io/v1alpha1
+kind: WAFPolicy
+metadata: {namespace: shop, name: api}
+spec:
+  targetRefs:
+  - {group: gateway.networking.k8s.io, kind: HTTPRoute, name: shop, sectionName: api}
+  mode: Enforce          # or DetectionOnly, Disabled
+  paranoiaLevel: 1
+  technologies: [SQL, Java, Unix]   # leave out the rules for the others
+  exclusions:
+  - {tags: [attack-sqli], target: "ARGS:q"}
+```
+
+The request line, headers and a body of at most 64 KiB are inspected; a
+longer body, or one of unknown length, is forwarded uninspected. Design,
+measurements and what other WAFs do: [docs/design/waf.md](docs/design/waf.md).
 
 The proxy is configured by the controller through `GW_*` environment
 variables, documented at the top of `proxy/crates/gw-proxy/src/main.rs`.
