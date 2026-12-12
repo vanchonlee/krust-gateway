@@ -42,6 +42,19 @@ Added (experimental):
   different settings per Gateway. The proxy image is built with the `waf`
   feature and ships the rule set; a proxy without it answers 503 to rules
   with a policy. See [docs/design/waf.md](docs/design/waf.md).
+  Metrics (`gw_waf_*`: requests allowed, denied, detected or unavailable
+  by route, matches by rule, bodies not inspected, time in the rules) and
+  the access log's `waf` and `waf_rules` show what it does; see
+  [docs/metrics.md](docs/metrics.md#web-application-firewall).
+- The WAF stays apart from the rest of the gateway: a panic in its engine
+  while compiling a profile leaves that profile out (503 for its rules)
+  instead of stopping configuration updates, and one while inspecting a
+  request answers that request 500 (forwarded in DetectionOnly); the
+  default in-flight limit sets aside the memory of compiled profiles. See
+  [docs/design/waf.md](docs/design/waf.md#a-gateway-with-and-without-the-waf).
+- The `route` label of `gw_http_requests_total` and the access log's
+  `route` now name the route of a request the proxy answered after
+  routing it (a WAF denial), not only of one it forwarded.
 
 ## v0.6.1 (2026-12-11)
 

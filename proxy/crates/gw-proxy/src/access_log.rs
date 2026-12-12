@@ -123,6 +123,9 @@ pub struct Entry<'a> {
     pub upstream: Option<String>,
     pub attempts: u32,
     pub error: Option<String>,
+    /// What the WAF made of the request, if its rule has a WAF profile: the
+    /// result and the IDs of the rules that matched.
+    pub waf: Option<(&'a str, &'a [String])>,
 }
 
 impl Entry<'_> {
@@ -147,6 +150,17 @@ impl Entry<'_> {
         if let Some(e) = &self.error {
             field(&mut s, "error", e);
         }
+        if let Some((result, rules)) = self.waf {
+            field(&mut s, "waf", result);
+            s.push_str(",\"waf_rules\":[");
+            for (i, id) in rules.iter().enumerate() {
+                if i > 0 {
+                    s.push(',');
+                }
+                string(&mut s, id);
+            }
+            s.push(']');
+        }
         s.push('}');
         s
     }
@@ -165,9 +179,14 @@ fn field(s: &mut String, key: &str, value: &str) {
     if s.len() > 1 {
         s.push(',');
     }
+    string(s, key);
+    s.push(':');
+    string(s, value);
+}
+
+/// Appends `value` as a JSON string.
+fn string(s: &mut String, value: &str) {
     s.push('"');
-    s.push_str(key);
-    s.push_str("\":\"");
     for c in value.chars() {
         match c {
             '"' => s.push_str("\\\""),
@@ -284,10 +303,37 @@ mod tests {
             upstream: None,
             attempts: 1,
             error: Some("line\nbreak".into()),
+            waf: None,
         };
         assert_eq!(
             e.to_json(UNIX_EPOCH),
             r#"{"time":"1970-01-01T00:00:00.000Z","port":443,"client":"10.0.0.1:5000","method":"GET","authority":"a.example","path":"/x\"y","proto":"HTTP/1.1","request_id":"0f1e","status":200,"duration_ms":1.500,"bytes_sent":10,"route":"ns/r","backend":"ns/svc:80","upstream":"","attempts":1,"error":"line\nbreak"}"#
         );
+    }
+
+    #[test]
+    fn writes_what_the_waf_made_of_the_request() {
+        let rules = ["942100".to_string(), "949110".to_string()];
+        let mut e = Entry {
+            port: 80,
+            client: None,
+            method: "GET",
+            authority: "a.example",
+            path: "/",
+            proto: "HTTP/1.1",
+            request_id: "",
+            status: 403,
+            duration: Duration::ZERO,
+            bytes_sent: 0,
+            route: "ns/r",
+            backend: "",
+            upstream: None,
+            attempts: 0,
+            error: None,
+            waf: Some(("denied", &rules)),
+        };
+        assert!(e.to_json(UNIX_EPOCH).ends_with(r#""attempts":0,"waf":"denied","waf_rules":["942100","949110"]}"#));
+        e.waf = Some(("allowed", &[]));
+        assert!(e.to_json(UNIX_EPOCH).ends_with(r#""waf":"allowed","waf_rules":[]}"#));
     }
 }

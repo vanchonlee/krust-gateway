@@ -231,6 +231,12 @@ struct Ctx {
     mirror: Option<mirror::Tee>,
     /// The request's place on its client connection, for the metrics.
     conn: Option<conn::Request>,
+    /// `namespace/name` of the route that matched, for the metrics and the
+    /// access log; empty when none did.
+    route: String,
+    /// What the WAF made of the request, if its rule has a WAF profile: the
+    /// result, as in `gw_waf_requests_total`, and the rules that matched.
+    waf: Option<(&'static str, Vec<String>)>,
     /// The request target as the client sent it, when normalizing the path
     /// changed it: what the WAF inspects.
     #[cfg(feature = "waf")]
@@ -288,29 +294,48 @@ impl GatewayProxy {
     /// Runs the rule's WAF profile on the request: the status to answer
     /// with, or None to forward it. Without the profile compiled, or
     /// without the waf feature, the answer is 503: the request is not
-    /// forwarded with fewer rules than its policy asks for.
-    async fn waf(&self, session: &mut Session, ctx: &Ctx, profile: &gw_model::v1alpha1::WafProfile) -> Result<Option<http::StatusCode>> {
+    /// forwarded with fewer rules than its policy asks for. Records the
+    /// result in the metrics and in `ctx` for the access log.
+    async fn waf(&self, session: &mut Session, ctx: &mut Ctx, profile: &gw_model::v1alpha1::WafProfile) -> Result<Option<http::StatusCode>> {
+        let port = self.port.to_string();
+        let result_labels = |result| labels(&[("port", &port), ("route", &ctx.route), ("result", result)]);
         #[cfg(feature = "waf")]
-        {
-            let Some(w) = ctx.config.waf.get(&profile.name) else {
-                return Ok(Some(http::StatusCode::SERVICE_UNAVAILABLE));
+        if let Some(w) = ctx.config.waf.get(&profile.name).cloned() {
+            let i = w.inspect(session, self.port, ctx.original_uri.as_ref()).await?;
+            let (result, status) = match i.verdict {
+                waf::Verdict::Pass => ("allowed", None),
+                // The rules did not finish: DetectionOnly forwards, as it
+                // promises not to block; Enforce does not forward a request
+                // it could not inspect.
+                waf::Verdict::Failed if w.detection_only => ("error", None),
+                waf::Verdict::Failed => ("error", Some(http::StatusCode::INTERNAL_SERVER_ERROR)),
+                waf::Verdict::Deny { .. } if w.detection_only => ("detected", None),
+                waf::Verdict::Deny { status, .. } => {
+                    ("denied", Some(http::StatusCode::from_u16(status).unwrap_or(http::StatusCode::FORBIDDEN)))
+                }
             };
-            let waf::Verdict::Deny { status, rules, .. } = w.inspect(session, self.port, ctx.original_uri.as_ref()).await? else {
-                return Ok(None);
-            };
-            let req = session.req_header();
-            if w.detection_only {
-                info!("waf would deny {} {}: rules {}", req.method, req.uri.path(), rules.join(","));
-                return Ok(None);
+            if result == "denied" || result == "detected" {
+                let req = session.req_header();
+                let what = if result == "denied" { "denied" } else { "would deny" };
+                info!("waf {what} {} {}: rules {}", req.method, req.uri.path(), i.matched.join(","));
             }
-            info!("waf denied {} {}: rules {}", req.method, req.uri.path(), rules.join(","));
-            Ok(Some(http::StatusCode::from_u16(status).unwrap_or(http::StatusCode::FORBIDDEN)))
+            METRICS.waf_requests.with(&result_labels(result)).inc();
+            for id in &i.matched {
+                METRICS.waf_rule_matches.with(&labels(&[("rule", id), ("result", result)])).inc();
+            }
+            let by_route = labels(&[("port", &port), ("route", &ctx.route)]);
+            METRICS.waf_duration.with(&by_route).observe(i.engine_time);
+            if let Some(reason) = i.body_skipped {
+                let l = labels(&[("port", &port), ("route", &ctx.route), ("reason", reason)]);
+                METRICS.waf_bodies_not_inspected.with(&l).inc();
+            }
+            ctx.waf = Some((result, i.matched));
+            return Ok(status);
         }
-        #[cfg(not(feature = "waf"))]
-        {
-            let _ = (session, ctx, profile);
-            Ok(Some(http::StatusCode::SERVICE_UNAVAILABLE))
-        }
+        let _ = (session, profile);
+        METRICS.waf_requests.with(&result_labels("unavailable")).inc();
+        ctx.waf = Some(("unavailable", Vec::new()));
+        Ok(Some(http::StatusCode::SERVICE_UNAVAILABLE))
     }
 }
 
@@ -334,6 +359,8 @@ impl ProxyHttp for GatewayProxy {
             tries: 0,
             mirror: None,
             conn: None,
+            route: String::new(),
+            waf: None,
             #[cfg(feature = "waf")]
             original_uri: None,
         }
@@ -414,6 +441,9 @@ impl ProxyHttp for GatewayProxy {
                 Ok(true)
             }
             Decision::Forward(f) => {
+                if let Some(r) = &f.rule().source {
+                    ctx.route = format!("{}/{}", r.namespace, r.name);
+                }
                 if let Some(profile) = &f.rule().waf
                     && let Some(status) = self.waf(session, ctx, profile).await?
                 {
@@ -627,17 +657,12 @@ impl ProxyHttp for GatewayProxy {
         let duration = ctx.start.elapsed();
         let status = session.as_ref().response_written().map_or(0, |r| r.status.as_u16());
         let bytes_sent = session.as_ref().body_bytes_sent();
-        let (route, backend) = match &ctx.forward {
-            Some(f) => {
-                let src = f.rule().source.as_ref();
-                (src.map_or(String::new(), |r| format!("{}/{}", r.namespace, r.name)), f.upstream.backend.name.as_str())
-            }
-            None => (String::new(), ""),
-        };
+        let route = &ctx.route;
+        let backend = ctx.forward.as_ref().map_or("", |f| f.upstream.backend.name.as_str());
         let port = self.port.to_string();
         let code = status.to_string();
-        METRICS.requests.with(&labels(&[("port", &port), ("route", &route), ("backend", backend), ("code", &code)])).inc();
-        let by_route = labels(&[("port", &port), ("route", &route)]);
+        METRICS.requests.with(&labels(&[("port", &port), ("route", route), ("backend", backend), ("code", &code)])).inc();
+        let by_route = labels(&[("port", &port), ("route", route)]);
         METRICS.duration.with(&by_route).observe(duration);
         METRICS.response_bytes.with(&by_route).add(bytes_sent as u64);
         if ctx.tries > 1 {
@@ -658,7 +683,7 @@ impl ProxyHttp for GatewayProxy {
                 status,
                 duration,
                 bytes_sent,
-                route: &route,
+                route,
                 backend,
                 upstream: ctx.upstream.map(|a| a.to_string()),
                 attempts: ctx.tries,
@@ -667,6 +692,7 @@ impl ProxyHttp for GatewayProxy {
                     None if ctx.admitted.is_none() => Some("overloaded".into()),
                     None => None,
                 },
+                waf: ctx.waf.as_ref().map(|(result, rules)| (*result, rules.as_slice())),
             }
             .write();
         }
@@ -819,6 +845,11 @@ fn run_xds(
         let (snapshot, cert_store) = build(res).inspect_err(|_| {
             METRICS.config_updates.with(&labels(&[("result", "refused")])).inc();
         })?;
+        #[cfg(feature = "waf")]
+        let profiles = snapshot.waf.len();
+        #[cfg(not(feature = "waf"))]
+        let profiles = 0;
+        limit::set_waf_profiles(profiles);
         config.store(Arc::new(snapshot));
         certs.store(Arc::new(cert_store));
         METRICS.config_applied();
@@ -881,11 +912,11 @@ fn main() {
     shutdown::configure(conf, grace);
     server.bootstrap();
 
-    let max_in_flight = match env("GW_MAX_IN_FLIGHT") {
-        Some(v) => v.parse().expect("GW_MAX_IN_FLIGHT must be a number, 0 for no limit"),
-        None => limit::default_max(limit::memory_limit()),
-    };
-    limit::set_max(max_in_flight);
+    match env("GW_MAX_IN_FLIGHT") {
+        Some(v) => limit::set_max(v.parse().expect("GW_MAX_IN_FLIGHT must be a number, 0 for no limit")),
+        None => limit::follow_memory(limit::memory_limit()),
+    }
+    let max_in_flight = limit::state().1;
     let access_log = env("GW_ACCESS_LOG").is_none_or(|v| v != "off");
     let idle = shutdown::seconds(env("GW_IDLE_SECONDS"), "GW_IDLE_SECONDS", IDLE_TIMEOUT);
     let h2_idle = shutdown::seconds(env("GW_H2_IDLE_SECONDS"), "GW_H2_IDLE_SECONDS", idle);

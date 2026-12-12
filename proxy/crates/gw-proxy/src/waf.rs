@@ -11,6 +11,12 @@
 //! whose profile did not compile is answered 503: a request is never
 //! forwarded with fewer rules than its policy asks for.
 //!
+//! A panic in the rules engine is caught where the engine is called: one
+//! while compiling a profile leaves that profile out (its rules are answered
+//! 503, as any profile that did not compile), and one while inspecting a
+//! request is [`Verdict::Failed`] for that request. Neither reaches the xDS
+//! thread or a worker thread, so routes without a profile never notice.
+//!
 //! What is inspected: the request line, the headers and, when the request
 //! says its length and it is at most [`BODY_LIMIT`], the body. A longer
 //! body, or one of unknown length, goes to the backend uninspected (its
@@ -24,9 +30,10 @@ use std::fmt::Write as _;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use gw_model::v1alpha1::{HttpRouteTable, WafExclusion, WafProfile, WafTechnology};
-use log::{debug, error, info, log_enabled};
+use log::{debug, error, info, log_enabled, warn};
 use pingora::prelude::*;
 use zentinel_modsec::{ModSecurity, Transaction};
 
@@ -59,8 +66,24 @@ pub struct Waf {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Verdict {
     Pass,
+    /// The rules engine panicked: the request was not fully inspected.
+    Failed,
     /// Answer with this status, or close the connection when `drop` is set.
     Deny { status: u16, drop: bool, rules: Vec<String> },
+}
+
+/// What the rules made of a request.
+pub struct Inspection {
+    pub verdict: Verdict,
+    /// The rules that matched, by ID, each once, in the order they matched:
+    /// with the Core Rule Set, those that added to the anomaly score and the
+    /// one that compared it with the threshold (949110).
+    pub matched: Vec<String>,
+    /// Why the request's body went to the backend uninspected, if it did:
+    /// "too_large" (over [`BODY_LIMIT`]) or "unknown_length".
+    pub body_skipped: Option<&'static str>,
+    /// Time spent running the rules, not waiting for the body.
+    pub engine_time: Duration,
 }
 
 /// The profiles of a configuration, by name.
@@ -86,7 +109,10 @@ impl Profiles {
             }
             let waf = match previous.0.get(&p.name) {
                 Some(w) => Some(w.clone()),
-                None => compile(p).inspect_err(|e| error!("waf profile {}: {e}", p.name)).ok(),
+                None => guarded(|| compile(p))
+                    .unwrap_or_else(|| Err("the rules engine panicked".into()))
+                    .inspect_err(|e| error!("waf profile {}: {e}", p.name))
+                    .ok(),
             };
             if let Some(w) = waf {
                 out.insert(p.name.clone(), w);
@@ -97,6 +123,10 @@ impl Profiles {
 
     pub fn get(&self, name: &str) -> Option<&Arc<Waf>> {
         self.0.get(name)
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
     }
 }
 
@@ -203,12 +233,25 @@ impl Waf {
     /// allows. A body that was read is forwarded from Pingora's buffer.
     /// `original` is the request target before the proxy normalized its
     /// path, if it did: the rules see that one.
-    pub async fn inspect(&self, session: &mut Session, port: u16, original: Option<&http::Uri>) -> Result<Verdict> {
+    pub async fn inspect(&self, session: &mut Session, port: u16, original: Option<&http::Uri>) -> Result<Inspection> {
         let client = session.client_addr().and_then(|a| a.as_inet()).copied();
-        let mut tx = self.head(session.req_header(), original, client, port);
-        if let Some(v) = verdict(&tx) {
+        let start = Instant::now();
+        let failed = |session: &Session, engine_time| {
+            let req = session.req_header();
+            warn!("waf: the rules engine panicked on {} {}", req.method, req.uri.path());
+            Ok(Inspection { verdict: Verdict::Failed, matched: Vec::new(), body_skipped: None, engine_time })
+        };
+        let Some((mut tx, early)) = guarded(|| {
+            let tx = self.head(session.req_header(), original, client, port);
+            let early = verdict(&tx);
+            (tx, early)
+        }) else {
+            return failed(session, start.elapsed());
+        };
+        let mut engine_time = start.elapsed();
+        if let Some(verdict) = early {
             log_matches(&tx);
-            return Ok(v);
+            return Ok(Inspection { verdict, matched: matched(&tx), body_skipped: None, engine_time });
         }
         let length = session
             .req_header()
@@ -216,13 +259,39 @@ impl Waf {
             .get(http::header::CONTENT_LENGTH)
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.parse::<usize>().ok());
-        if !session.as_mut().is_body_empty() && length.is_some_and(|l| l <= BODY_LIMIT) {
-            session.as_mut().enable_retry_buffering();
-            while let Some(chunk) = session.read_request_body().await? {
-                tx.append_request_body(&chunk).or_err(ErrorType::InternalError, "waf body")?;
+        let mut body_skipped = None;
+        if !session.as_mut().is_body_empty() {
+            match length {
+                Some(l) if l <= BODY_LIMIT => {
+                    session.as_mut().enable_retry_buffering();
+                    // After a panic the rest of the body is still read, so
+                    // that all of it is in the buffer to forward.
+                    let mut panicked = false;
+                    while let Some(chunk) = session.read_request_body().await? {
+                        if panicked {
+                            continue;
+                        }
+                        let start = Instant::now();
+                        match guarded(|| tx.append_request_body(&chunk)) {
+                            Some(r) => r.or_err(ErrorType::InternalError, "waf body")?,
+                            None => panicked = true,
+                        }
+                        engine_time += start.elapsed();
+                    }
+                    if panicked {
+                        return failed(session, engine_time);
+                    }
+                }
+                Some(_) => body_skipped = Some("too_large"),
+                None => body_skipped = Some("unknown_length"),
             }
         }
-        Ok(body(tx))
+        let start = Instant::now();
+        let Some(verdict) = guarded(|| body(&mut tx)) else {
+            return failed(session, engine_time + start.elapsed());
+        };
+        engine_time += start.elapsed();
+        Ok(Inspection { verdict, matched: matched(&tx), body_skipped, engine_time })
     }
 
     /// Phase 1: the request line and headers.
@@ -256,10 +325,28 @@ impl Waf {
 }
 
 /// Phase 2: the body, if it was appended, and the arguments.
-fn body(mut tx: Transaction) -> Verdict {
+fn body(tx: &mut Transaction) -> Verdict {
     let _ = tx.process_request_body();
-    log_matches(&tx);
-    verdict(&tx).unwrap_or(Verdict::Pass)
+    log_matches(tx);
+    verdict(tx).unwrap_or(Verdict::Pass)
+}
+
+/// Runs a call into the rules engine; None if it panicked. The engine is
+/// young (see docs/design/waf.md): a bug in it costs the request or the
+/// profile it was working on, not the thread that called it.
+fn guarded<T>(f: impl FnOnce() -> T) -> Option<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).ok()
+}
+
+/// The IDs of the rules that matched, each once, in order.
+fn matched(tx: &Transaction) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    for id in tx.messages().iter().filter_map(|m| m.rule_id.as_ref()) {
+        if !ids.contains(id) {
+            ids.push(id.clone());
+        }
+    }
+    ids
 }
 
 /// Every rule that matched, as ModSecurity logs it, at debug level
@@ -376,7 +463,7 @@ SecRule REQUEST_HEADERS:User-Agent "@streq evil" "id:2,phase:1,deny,status:403"
             return v;
         }
         tx.append_request_body(data).unwrap();
-        body(tx)
+        body(&mut tx)
     }
 
     fn deny(rule: &str) -> Verdict {
@@ -548,16 +635,19 @@ SecRule ARGS:a "@streq 4" "id:4,phase:1,pass,log"
         let compiled = RefCell::new(Vec::new());
         let compile = |p: &WafProfile| {
             compiled.borrow_mut().push(p.name.clone());
-            if p.name == "broken" {
-                return Err("does not compile".to_string());
+            match p.name.as_str() {
+                "broken" => Err("does not compile".to_string()),
+                "panics" => panic!("a bug in the engine"),
+                _ => Ok(Arc::new(Waf::from_rules(RULES))),
             }
-            Ok(Arc::new(Waf::from_rules(RULES)))
         };
-        let first = Profiles::build_with(&[table(&["a", "b", ""]), table(&["a", "broken"])], &Profiles::default(), compile);
-        assert_eq!(*compiled.borrow(), ["a", "b", "broken"]);
+        let tables = [table(&["a", "b", ""]), table(&["a", "broken", "panics"])];
+        let first = Profiles::build_with(&tables, &Profiles::default(), compile);
+        assert_eq!(*compiled.borrow(), ["a", "b", "broken", "panics"]);
         assert!(first.get("a").is_some() && first.get("b").is_some());
-        // Left out: its rules answer 503.
-        assert!(first.get("broken").is_none());
+        // Left out: their rules answer 503. The panic stays here, rather
+        // than stopping the xDS thread.
+        assert!(first.get("broken").is_none() && first.get("panics").is_none());
 
         compiled.borrow_mut().clear();
         let second = Profiles::build_with(&[table(&["a", "c"])], &first, compile);
@@ -565,6 +655,12 @@ SecRule ARGS:a "@streq 4" "id:4,phase:1,pass,log"
         assert!(Arc::ptr_eq(first.get("a").unwrap(), second.get("a").unwrap()));
         // No longer named: dropped.
         assert!(second.get("b").is_none());
+    }
+
+    #[test]
+    fn guarded_catches_a_panic() {
+        assert_eq!(guarded(|| 1), Some(1));
+        assert_eq!(guarded(|| -> u32 { panic!("a bug in the engine") }), None);
     }
 
     /// The real Core Rule Set, when GW_WAF_CRS_DIR names one.
@@ -590,6 +686,26 @@ SecRule ARGS:a "@streq 4" "id:4,phase:1,pass,log"
 
     fn crs_request(target: &str) -> RequestHeader {
         request("GET", target, &[("Host", "a.example"), ("User-Agent", "t"), ("Accept", "*/*")])
+    }
+
+    /// The rules a denied request matched: those that scored it and 949110,
+    /// which compared the score with the threshold. Each once.
+    #[test]
+    fn crs_matched_rules() {
+        let Ok(crs) = crs() else { return };
+        let waf = level1(&[], crs);
+        let mut tx = waf.head(&crs_request("/?id=1%20UNION%20SELECT%20password%20FROM%20users--"), None, None, 80);
+        assert!(matches!(body(&mut tx), Verdict::Deny { .. }));
+        let ids = matched(&tx);
+        assert!(ids.iter().any(|id| id.starts_with("942")), "{ids:?}");
+        assert!(ids.contains(&"949110".to_string()), "{ids:?}");
+        let mut unique = ids.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), ids.len(), "{ids:?}");
+        let mut tx = waf.head(&crs_request("/?q=books"), None, None, 80);
+        assert_eq!(body(&mut tx), Verdict::Pass);
+        assert_eq!(matched(&tx), Vec::<String>::new());
     }
 
     /// The six rules for both Unix and Windows run while either is listed.

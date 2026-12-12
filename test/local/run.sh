@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Runs the controller (static mode), the proxy and an echo backend locally,
-# then checks a few requests end to end. Needs `make build` first.
+# then checks a few requests end to end. Needs `make build` first. PROXY:
+# the proxy to run (default proxy/target/debug/gw-proxy).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -27,7 +28,7 @@ openssl s_server -quiet -www -accept 9443 -cert "$tmp/cert.pem" -key "$tmp/key.p
 bin/gw-controller -xds-listen 127.0.0.1:18000 -static "test/local/edge.yaml,$tmp/secret.yaml" 2>/tmp/gw-controller.log & pids+=($!)
 GW_NODE_ID=web/edge GW_XDS_ADDRESS=http://127.0.0.1:18000 GW_LISTEN_PORTS=8080,8443/https,8444/tls,8445/https,8446/tcp,8447/udp RUST_LOG=info \
   GW_DRAIN_SECONDS=2 GW_GRACE_SECONDS=1 GW_H2_IDLE_SECONDS=2 \
-  GW_HEADER_SECONDS=3 GW_HEADER_BYTES=16384 GW_IDLE_SECONDS=4 GW_SEND_SECONDS=3 GW_STREAM_IDLE_SECONDS=4 GW_MAX_CONNECTIONS=40 proxy/target/debug/gw-proxy >"$tmp/access.log" 2>/tmp/gw-proxy.log & pids+=($!)
+  GW_HEADER_SECONDS=3 GW_HEADER_BYTES=16384 GW_IDLE_SECONDS=4 GW_SEND_SECONDS=3 GW_STREAM_IDLE_SECONDS=4 GW_MAX_CONNECTIONS=40 "${PROXY:-proxy/target/debug/gw-proxy}" >"$tmp/access.log" 2>/tmp/gw-proxy.log & pids+=($!)
 proxy_pid=$!
 
 # Ready once a request goes through to the echo backend.

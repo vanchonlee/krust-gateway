@@ -255,8 +255,55 @@ IDs (`waf would deny`).
   than Pingora's 64 KiB retry buffer, which the experiment uses and which
   only works for a body that fits in it whole.
 - Responses are not inspected.
-- Metrics: requests inspected, denied and detected, by route; the denied
-  request's rule IDs in the access log.
+- Metrics: requests by route and result (allowed, denied, detected,
+  unavailable), matches by rule ID, bodies forwarded uninspected by
+  reason, and the time spent in the rules; the matched rule IDs in the
+  access log ([docs/metrics.md](../metrics.md#web-application-firewall)).
+  These follow what WAFs report: AWS WAF counts `AllowedRequests`,
+  `BlockedRequests` and `CountedRequests` (a rule in count mode, our
+  DetectionOnly) by web ACL and `Rule`; Cloud Armor counts requests
+  allowed, denied and previewed (its DetectionOnly); Coraza's Envoy filter
+  counts `waf_filter_tx_total` and `waf_filter_tx_interruptions` by
+  `rule_id` and `phase`. The rule label has no route: rule IDs times routes
+  would be too many series, and the access log has both.
+
+## A gateway with and without the WAF
+
+Turning the WAF on for some routes must change nothing for the others, and
+a proxy built with it (the image is) must behave as one without it until a
+WAFPolicy applies. What keeps it so, and what checks it:
+
+- **Routes without a policy** carry no WAF profile: the proxy does not
+  look at the rules, read the body or touch the rule set for them, and the
+  rule set is read only when a first profile is compiled. `make e2e-waf`
+  runs the whole of `test/local` (`make e2e-local`) with the waf build and
+  no policy, and CI's conformance run uses the image, built with it.
+  Measured with `test/waf/bench.sh`: no difference in CPU per request on a
+  route without a policy.
+- **A profile that does not compile**, for any reason, a panic in the
+  engine included, is left out: its rules are answered 503 (fail closed),
+  and every other route is served. A panic is caught where the engine is
+  called, so it does not stop the thread that applies configuration.
+  `test/waf/e2e.sh` checks it with the rule set missing, and with a proxy
+  built without the feature.
+- **A panic while inspecting a request** costs that request only: 500 in
+  Enforce, forwarded in DetectionOnly (which promises not to block), and
+  counted as `result="error"`. The engine's regular expressions are Rust's
+  `regex`, in linear time, so no input makes one run away; what it reads
+  is bounded by the header limit and the 64 KiB body limit.
+- **Memory.** A release proxy took 24 MiB more with one profile than with
+  none, and about 4 MiB for each further one (53 MiB with 8, the most a
+  Gateway may have). When the in-flight limit follows the container's
+  memory limit, twice that is set aside first (40 MiB and 8 MiB a
+  profile), so that WAF profiles do not get the proxy killed for memory at
+  full load.
+- **CPU** is shared: requests to routes with the WAF take more of it
+  (about 100 µs each with the Core Rule Set), and a flood of them slows the
+  proxy for every route, as any expensive route would. Size proxies for
+  it, or put the WAF's routes on a Gateway of their own.
+- **The controller** has no failure path from WAFPolicies into routing: a
+  policy only adds a profile to route rules, or a status. Without the
+  WAFPolicy CRD, the controller does not watch it.
 
 ## Engine
 
@@ -288,8 +335,8 @@ minutes with a debug build. The 83 that fail are listed with their reason in
 1. `GatewayParameters.spec.waf`, `WAFPolicy` with `targetRefs` and `mode`,
    Atomic defaults, status; the proxy compiles one profile per mode.
    Done on branch `waf-experiment`.
-2. `paranoiaLevel`, `technologies`, `exclusions`; profile limit (done);
-   metrics (not yet).
+2. `paranoiaLevel`, `technologies`, `exclusions`; profile limit; metrics
+   and the access log (done).
 3. Inspecting the first part of a longer body, `bodyLimit` over 64 KiB,
    `oversizedBody`.
 4. `mergeType: PatchDefaults`; Atomic overrides for the platform.

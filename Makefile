@@ -48,10 +48,12 @@ e2e-local: build
 
 # The WAF through a proxy built with it (test/waf): what it denies and
 # forwards, then the Core Rule Set's regression tests against the list of
-# known failures.
+# known failures, then test/local with that proxy and no WAF policy: the
+# waf feature changes nothing for routes without one.
 e2e-waf: build crs
 	test/waf/e2e.sh
 	test/waf/crs-regression.sh
+	PROXY=proxy/target/waf/debug/gw-proxy test/local/run.sh
 
 # Container images for one platform, tagged $(IMAGE_PREFIX)krust-gateway-controller:$(TAG)
 # and $(IMAGE_PREFIX)krust-gateway-proxy:$(TAG). Nothing is pushed; releases
