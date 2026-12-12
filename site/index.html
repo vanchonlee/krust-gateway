@@ -18,7 +18,8 @@
 :root{color-scheme:light dark;
 --bg:light-dark(#ffffff,#000000);--ink:light-dark(#0a0a0a,#ffffff);--mute:light-dark(#525252,#a3a3a3);--soft:light-dark(#737373,#8a8a8a);
 --line:light-dark(rgba(0,0,0,.09),rgba(255,255,255,.1));--fill:light-dark(#f5f5f5,rgba(255,255,255,.06));--card:light-dark(#ffffff,rgba(255,255,255,.03));
---acc:#ea580c;--accink:light-dark(#c2410c,#fb923c);
+--acc:#ea580c;--red:light-dark(#dc2626,#f87171);--accink:light-dark(#c2410c,#fb923c);
+--line2:light-dark(rgba(0,0,0,.16),rgba(255,255,255,.18));--redl:light-dark(rgba(220,38,38,.35),rgba(248,113,113,.4));--redbg:light-dark(#fef2f2,#2a1212);--blue:light-dark(#2563eb,#60a5fa);--green:light-dark(#16a34a,#4ade80);--greenbg:light-dark(#f0fdf4,#0f2416);
 --ff:"Figtree",system-ui,-apple-system,"Segoe UI",sans-serif;--fm:"Geist Mono",ui-monospace,SFMono-Regular,Menlo,monospace}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
@@ -94,6 +95,67 @@ nav .wrap{display:flex;align-items:center;gap:24px;min-height:64px;flex-wrap:wra
 .win .s{color:var(--accink)}
 .win .ok{color:light-dark(#15803d,#4ade80)}
 .win .foot{border-top:1px solid var(--line);padding:10px 16px;font-size:13px;color:var(--soft)}
+.win .foot b{font-weight:500;color:var(--mute)}
+
+/* hero motion */
+.hero{position:relative;isolation:isolate}
+.hero::before{content:"";position:absolute;inset:0;z-index:-1;background-image:radial-gradient(light-dark(rgba(0,0,0,.13),rgba(255,255,255,.14)) 1px,transparent 1px);background-size:22px 22px;-webkit-mask-image:radial-gradient(ellipse 70% 60% at 70% 40%,#000 20%,transparent 75%);mask-image:radial-gradient(ellipse 70% 60% at 70% 40%,#000 20%,transparent 75%)}
+@keyframes up{from{opacity:0;transform:translateY(14px)}}
+.hero .wrap>div:first-child>*{animation:up .7s cubic-bezier(.2,.7,.2,1) both}
+.hero .wrap>div:first-child>:nth-child(2){animation-delay:.06s}
+.hero .wrap>div:first-child>:nth-child(3){animation-delay:.12s}
+.hero .wrap>div:first-child>:nth-child(4){animation-delay:.18s}
+.hero .wrap>div:first-child>:nth-child(n+5){animation-delay:.24s}
+.hero .win{animation:up .9s .15s cubic-bezier(.2,.7,.2,1) both}
+@media(prefers-reduced-motion:reduce){.hero *{animation:none!important}}
+
+/* hero network */
+.stage{position:relative}
+#net{width:100%;height:auto;display:block;overflow:visible}
+#net text{font-family:var(--ff);fill:var(--ink)}
+#net .wire{fill:none;stroke:var(--line);stroke-width:1.4}
+#net .cn{font-size:13.5px;font-weight:600}
+#net .cs{font-size:11px;fill:var(--soft)}
+#net .cs.r{fill:var(--red)}
+#net .hub{fill:var(--bg);stroke:var(--line);stroke-width:1.4}
+#net .logo path{fill:none;stroke:var(--ink);stroke-linecap:round}
+#net .logo circle{fill:var(--ink)}
+.panel{position:absolute;width:29%;border:1px solid var(--line);border-radius:16px;background:var(--bg);padding:12px 14px;box-shadow:0 12px 30px -18px rgba(0,0,0,.4);font-size:13px}
+.panel h4{margin:0 0 8px;font-size:13px;font-weight:500;color:var(--mute);display:flex;align-items:center;gap:8px}
+.panel h4 i{width:7px;height:7px;border-radius:50%;background:light-dark(#16a34a,#4ade80)}
+.panel h4 svg{width:15px;height:15px;fill:none;stroke:var(--red);stroke-width:2}
+.panel dl{margin:0;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:5px 10px}
+.panel dt{color:var(--mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.panel dd{margin:0;text-align:right;font:500 13px var(--fm);font-variant-numeric:tabular-nums}
+.panel dd.r{color:var(--red)}.panel dd.o{color:var(--accink)}
+.pl1{left:-2%;top:33%}.pl2{left:-2%;top:56%}.pr{right:-2%;top:36%;width:33%}
+#net .wire.b{stroke:var(--redl);stroke-dasharray:4 5}
+#net .cd{fill:var(--bg);stroke:var(--line2)}
+#net .cd.b{fill:var(--redbg);stroke:var(--redl)}
+#net .cs{font:11px var(--fm)}#net .cs.u{fill:var(--blue)}
+#net .hring{fill:none;stroke:var(--red);stroke-width:2.5}
+#net .thd{fill:var(--fill);stroke:var(--line2);transition:fill .15s}#net .thd.on{fill:var(--blue);stroke:var(--blue)}
+#net .pool{fill:light-dark(#eff6ff,#0b1a33);stroke:light-dark(rgba(37,99,235,.45),rgba(96,165,250,.5))}
+#net .est{fill:none;stroke:var(--ink);stroke-opacity:.5}
+#net .hs{fill:none;stroke:var(--blue);stroke-width:2;stroke-linecap:round}
+#net .dot{fill:var(--ink)}#net .dot.in{fill:var(--soft)}#net .dot.can{fill:var(--blue)}#net .dot.bad{fill:var(--red)}
+#net .ring{fill:none;stroke:var(--red);stroke-width:2}
+#net .tp{transition:opacity .35s}#net .tp rect{fill:var(--redbg);stroke:var(--redl)}#net .tp text{fill:var(--red);font-size:12px;font-weight:500}
+#net .tp.ok rect{fill:var(--greenbg);stroke:light-dark(rgba(22,163,74,.45),rgba(74,222,128,.45))}#net .tp.ok text{fill:var(--green)}
+.panel dd.g{color:var(--green)}.panel dd.u{color:var(--blue)}.panel h4 i.u{background:var(--blue)}
+.pq{left:-2%;top:44%}
+.seg{display:flex;justify-content:center;gap:4px;margin:18px auto 0;padding:4px;border:1px solid var(--line);border-radius:14px;background:var(--fill);width:max-content;max-width:100%;flex-wrap:wrap}
+.seg button{min-height:40px;padding:0 14px;border:0;border-radius:10px;background:none;color:var(--mute);font:500 14px var(--ff);cursor:pointer}
+.seg button[aria-pressed=true]{background:var(--bg);color:var(--ink);box-shadow:0 1px 3px rgba(0,0,0,.12)}
+.segcap{margin-top:10px;text-align:center;font-size:14px;color:var(--mute)}
+@media(max-width:640px){
+ .stage{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px}
+ #net{grid-column:1/-1}
+ .panel{position:static;width:auto}
+ .pr{grid-column:1/-1}
+}
+.yamlwin{margin-top:40px}
+@media(prefers-reduced-motion:reduce){#net .tp,#net .thd{transition:none}}
 
 /* facts strip */
 .facts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border-bottom:1px solid var(--line)}
@@ -222,17 +284,18 @@ footer a{color:var(--mute)}
       <p class="status">Early: conformance runs on kind in CI and has run on a small k3s cluster, not yet in production. The xDS contract, the <code>gateway.krust.io</code> API and the flags may still change.</p>
     </div>
 
-    <div class="win">
-      <div class="top">
-        <div class="dots" aria-hidden="true"><i></i><i></i><i></i></div>
-        <div class="tabs" role="tablist" aria-label="Example">
-          <button type="button" role="tab" id="w-gw" aria-selected="true" data-win="gw">gateway.yaml</button>
-          <button type="button" role="tab" id="w-rt" aria-selected="false" data-win="rt">route.yaml</button>
-          <button type="button" role="tab" id="w-st" aria-selected="false" data-win="st">kubectl</button>
-        </div>
-      </div>
-      <pre id="win"></pre>
-      <div class="foot">Example: one HTTPS Gateway, a canary route, and what the controller creates for it.</div>
+    <div>
+    <div class="stage" id="stage">
+      <svg id="net" viewBox="0 0 640 700" role="img" aria-label="Traffic from browsers, mobile apps and API clients passes through the krust-edge Gateway, whose worker threads share one pool of warm connections to five backends, while slow clients, HTTP/2 resets and malformed requests are stopped at the proxy."></svg>
+      <div class="panel pq"><h4><i class="u"></i><span id="hPT">Connection pool</span></h4><dl><dt>Warm reuse</dt><dd id="hU" class="u">0%</dd><dt>New handshakes</dt><dd id="hS">0</dd><dt id="hXL">vs NGINX, Envoy</dt><dd id="hX" class="g">–</dd></dl></div>
+      <div class="panel pr"><h4><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v6c0 4.4-3 7.7-7 9-4-1.3-7-4.6-7-9V6z"/></svg>Security</h4><dl id="hSec"></dl></div>
+    </div>
+    <div class="seg" role="group" aria-label="Compare connection pools">
+      <button type="button" data-m="krust" aria-pressed="true">Krust</button>
+      <button type="button" data-m="nginx" aria-pressed="false">NGINX</button>
+      <button type="button" data-m="envoy" aria-pressed="false">Envoy</button>
+    </div>
+    <p class="segcap" id="hM">Krust: every thread shares one pool of warm connections.</p>
     </div>
   </div>
 </header>
@@ -274,6 +337,18 @@ footer a{color:var(--mute)}
         <div class="pods"><span><b>krust-edge</b>replica 1</span><span><b>krust-edge</b>replica 2</span></div>
         <div class="ends"><span>clients →</span><span>→ backends</span></div>
       </div>
+    </div>
+    <div class="win yamlwin">
+      <div class="top">
+        <div class="dots" aria-hidden="true"><i></i><i></i><i></i></div>
+        <div class="tabs" role="tablist" aria-label="Example">
+          <button type="button" role="tab" id="w-gw" aria-selected="true" data-win="gw">gateway.yaml</button>
+          <button type="button" role="tab" id="w-rt" aria-selected="false" data-win="rt">route.yaml</button>
+          <button type="button" role="tab" id="w-st" aria-selected="false" data-win="st">kubectl</button>
+        </div>
+      </div>
+      <pre id="win"></pre>
+      <div class="foot" id="foot"></div>
     </div>
   </div>
 </section>
@@ -429,7 +504,209 @@ const pick = (attr, map, out) => {
   show(btns[0].dataset[attr]);
 };
 pick('cmd', cmds, 'cmd');
-pick('win', wins, 'win');
+
+// Example YAML, in "How it works".
+const foots = {
+  gw: 'Example: one HTTPS Gateway. The controller gives it two proxies and a Service.',
+  rt: 'Example: a canary route that sends 10% of /api to a new version.',
+  st: 'Example: what the controller creates for the Gateway.'
+};
+const pre = document.getElementById('win');
+const foot = document.getElementById('foot');
+const winBtns = document.querySelectorAll('[data-win]');
+const showWin = key => {
+  winBtns.forEach(b => b.setAttribute('aria-selected', String(b.dataset.win === key)));
+  pre.innerHTML = wins[key];
+  foot.innerHTML = foots[key];
+};
+winBtns.forEach(b => b.addEventListener('click', () => showWin(b.dataset.win)));
+showWin('gw');
+
+// The hero: traffic through one Gateway; its threads share one connection pool.
+const fmt = v => v.toLocaleString('en-US');
+{
+const NS = 'http://www.w3.org/2000/svg';
+const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const $ = id => document.getElementById(id);
+const mk = (t, a, p) => { const e = document.createElementNS(NS, t); for (const k in a) e.setAttribute(k, a[k]); if (p) p.append(e); return e; };
+const tx = (p, x, y, s, c, a = 'middle') => { const e = mk('text', { x, y, class: c, 'text-anchor': a }, p); e.textContent = s; return e; };
+const card = (p, x, y, w, h, n, s, b) => {
+  mk('rect', { x, y, width: w, height: h, rx: 12, class: b ? 'cd b' : 'cd' }, p);
+  tx(p, x + w / 2, y + h / 2 + (s ? -3 : 5), n, 'cn');
+  if (s) tx(p, x + w / 2, y + h / 2 + 13, s, b ? 'cs r' : 'cs');
+};
+const sc = (x0, y0, x1, y1, k) => { const m = (x0 + x1) / 2, u = 1 - k; return [u*u*u*x0 + 3*u*u*k*m + 3*u*k*k*m + k*k*k*x1, u*u*u*y0 + 3*u*u*k*y0 + 3*u*k*k*y1 + k*k*k*y1]; };
+const scPath = (x0, y0, x1, y1) => { const m = (x0 + x1) / 2; return `M${x0} ${y0}C${m} ${y0} ${m} ${y1} ${x1} ${y1}`; };
+const wpick = a => { let r = Math.random() * a.reduce((s, d) => s + d.w, 0); for (const d of a) if ((r -= d.w) <= 0) return d; return a[a.length - 1]; };
+const any = a => a[Math.floor(Math.random() * a.length)];
+const setT = (e, v) => { if (e.textContent !== v) e.textContent = v; };
+const put = (c, [x, y]) => { c.setAttribute('cx', x.toFixed(1)); c.setAttribute('cy', y.toFixed(1)); };
+const layers = (svg, names) => Object.fromEntries(names.map(n => [n, mk('g', {}, svg)]));
+const pills = g => {
+  const m = new Map();
+  return {
+    show(key, text, cx, y, T, ok) {
+      let p = m.get(key);
+      if (!p) { p = mk('g', { class: ok ? 'tp ok' : 'tp' }, g); p.r = mk('rect', { rx: 9, height: 22 }, p); p.t = mk('text', { x: 9, y: 15 }, p); p.until = -1; m.set(key, p); }
+      if (p.until > T + 700) return;
+      p.t.textContent = text;
+      const w = (p.t.getComputedTextLength() || text.length * 6.4) + 18;
+      p.r.setAttribute('width', w.toFixed(0));
+      p.setAttribute('transform', `translate(${(cx - w / 2).toFixed(0)} ${y})`);
+      p.style.opacity = 1; p.until = T + 1900;
+    },
+    tick(T) { if (!still) for (const p of m.values()) if (p.until < T) p.style.opacity = 0; }
+  };
+};
+const rings = g => {
+  const a = [];
+  return {
+    add(x, y, T) { a.push({ c: mk('circle', { cx: x, cy: y, r: 4, class: 'ring' }, g), t0: T }); },
+    tick(T) { for (let i = a.length - 1; i >= 0; i--) { const k = (T - a[i].t0) / 450; if (k >= 1) { a[i].c.remove(); a.splice(i, 1); continue; } a[i].c.setAttribute('r', (4 + k * 16).toFixed(1)); a[i].c.style.opacity = (1 - k).toFixed(2); } }
+  };
+};
+
+// The hub: worker threads, the shared connection pool, and the switch to NGINX and Envoy.
+const hub = o => {
+  const $o = id => $(o.p + id), st = (id, v) => { const x = $o(id); if (x) setT(x, v); };
+  const svg = $(o.svg), L = layers(svg, ['w', 'h', 'e', 'c', 'd', 'p']);
+  const HX = 320, HY = 350, HR = 88, TOP = HY - HR, PY = 446, OY = 468, BY = 636, IDLE = 3000, HOLD = 300;
+  const bz = (p, k) => { const u = 1 - k, a = u*u*u, b = 3*u*u*k, c = 3*u*k*k, d = k*k*k; return [a*p[0] + b*p[2] + c*p[4] + d*p[6], a*p[1] + b*p[3] + c*p[5] + d*p[7]]; };
+  const pd = p => `M${p[0]} ${p[1]}C${p[2]} ${p[3]} ${p[4]} ${p[5]} ${p[6]} ${p[7]}`;
+  const SRC = [
+    { n: 'Browsers', s: 'HTTPS', w: 3 }, { n: 'Mobile apps', s: 'HTTP/2', w: 2 }, { n: 'API clients', s: 'gRPC', w: 2 },
+    { n: 'Bots', s: 'slow, resets', w: 1.1, k: .3, bad: [['slow client · cut', 'slow'], ['HTTP/2 rapid reset · stopped', 'reset']] },
+    { n: 'Attackers', s: 'path tricks', w: 1.1, k: .62, bad: [['path confusion · 307', 'path'], ['bad request target · 400', 'bad']] }
+  ];
+  const DST = [{ n: 'storefront', s: 'HTTPRoute', w: 34 }, { n: 'api-v1', s: 'weight 90', w: 32.4 }, { n: 'api-v2', s: 'weight 10', w: 3.6, can: 1 }, { n: 'orders', s: 'GRPCRoute', w: 18 }, { n: 'payments', s: 'TLSRoute', w: 12 }];
+  const TX = [296, 312, 328, 344], TY = 422, OX = [262, 302, 342, 382];
+  const MODES = {
+    krust: { t: 'krust-edge', cap: 'Krust: every thread shares one pool of warm connections.' },
+    nginx: { t: 'NGINX', cap: 'NGINX: each worker process keeps its own pool, so connections are not shared.' },
+    envoy: { t: 'Envoy', cap: 'Envoy: each worker thread keeps its own pool for each cluster.' }
+  };
+  const SEC = [['path', 'Path confusion'], ['bad', 'Malformed requests'], ['slow', 'Slow clients'], ['reset', 'HTTP/2 rapid resets']];
+  $o('Sec').innerHTML = SEC.map(([k, l]) => `<dt>${l}</dt><dd class="r" id="${o.p}x-${k}">0</dd>`).join('');
+  SRC.forEach((s, i) => {
+    const x = 60 + i * 520 / (SRC.length - 1);
+    s.p = [x, 62, x, 170, HX, 170, HX, TOP];
+    mk('path', { d: pd(s.p), class: s.bad ? 'wire b' : 'wire' }, L.w);
+    card(L.c, x - 46, 14, 92, 48, s.n, s.s, s.bad);
+  });
+  DST.forEach((d, j) => {
+    const x = 76 + j * 122;
+    d.sp = [HX, OY, HX, 545, x, 540, x, BY];
+    d.pp = OX.map(ox => [ox, OY, ox, 545, x, 540, x, BY]);
+    mk('path', { d: pd(d.sp), class: 'wire' }, L.w);
+    d.es = mk('path', { d: pd(d.sp), class: 'est', 'stroke-width': 0 }, L.e);
+    d.ep = d.pp.map(q => mk('path', { d: pd(q), class: 'est', 'stroke-width': 0 }, L.e));
+    mk('rect', { x: x - 55, y: BY, width: 110, height: 48, rx: 12, class: 'cd', style: d.can ? 'stroke:var(--blue)' : '' }, L.c);
+    tx(L.c, x, BY + 21, d.n, 'cn'); tx(L.c, x, BY + 37, d.s, 'cs');
+  });
+  const defs = mk('defs', {}, svg), g = mk('radialGradient', { id: 'halo' + o.p }, defs);
+  mk('stop', { offset: 0, style: 'stop-color:var(--ink);stop-opacity:.09' }, g); mk('stop', { offset: 1, style: 'stop-color:var(--ink);stop-opacity:0' }, g);
+  mk('circle', { cx: HX, cy: HY, r: 150, fill: `url(#halo${o.p})` }, L.h);
+  mk('circle', { cx: HX, cy: HY, r: HR, class: 'hub' }, L.h);
+  const ring = mk('circle', { cx: HX, cy: HY, r: HR, class: 'hring', opacity: 0 }, L.h);
+  const lg = mk('g', { transform: 'translate(272 276) scale(.75)', class: 'logo' }, L.h);
+  mk('path', { d: 'M30 104V62a34 34 0 0 1 68 0v42', 'stroke-width': 10 }, lg); mk('path', { d: 'M50 104V68a14 14 0 0 1 28 0v36', 'stroke-width': 7, opacity: .55 }, lg); mk('circle', { cx: 64, cy: 42, r: 5 }, lg);
+  const ht = tx(L.h, HX, 382, 'krust-edge', 'cn'); tx(L.h, HX, 398, '2 proxies', 'cs');
+  const thd = TX.map(x => mk('circle', { cx: x, cy: TY, r: 4, class: 'thd' }, L.h));
+  // The pool, between the hub and the backends.
+  const pg = mk('g', {}, L.h), pr = mk('rect', { y: PY, height: 22, rx: 11, class: 'pool' }, pg), pt = tx(pg, HX, PY + 15, '', 'cs u');
+  const pset = text => { if (pt.textContent === text) return; pt.textContent = text; const w = (pt.getComputedTextLength() || text.length * 6.6) + 22; pr.setAttribute('x', (HX - w / 2).toFixed(1)); pr.setAttribute('width', w.toFixed(1)); };
+  const P = pills(L.p), R = rings(L.d), fly = [], thOn = [0, 0, 0, 0];
+  const M = { sh: { pool: DST.map(() => []), busy: DST.map(() => 0), hs: 0, hist: [] }, pw: { pool: TX.map(() => DST.map(() => [])), busy: TX.map(() => DST.map(() => 0)), hs: 0, hist: [] } };
+  const sx = Object.fromEntries(SEC.map(([k]) => [k, 0])), n = { req: 0, fwd: 0, v1: 0, v2: 0, cfg: 0 };
+  let T = 0, next = 0, hit = -1e9, nextCfg = 4000, mode = 'krust';
+  const view = () => mode === 'krust' ? 'sh' : 'pw';
+  const spawn = () => {
+    const s = wpick(SRC), bad = s.bad ? any(s.bad) : null;
+    fly.push({ s, bad, d: bad ? null : wpick(DST), th: Math.floor(Math.random() * 4), t0: T, c: mk('circle', { r: 3.4, class: bad ? 'dot bad' : 'dot in' }, L.d) });
+  };
+  const prune = l => { while (l.length && l[0] < T - IDLE) l.shift(); };
+  const take = f => {
+    const j = DST.indexOf(f.d), a = M.sh.pool[j], b = M.pw.pool[f.th][j];
+    f.j = j; M.sh.busy[j]++; M.pw.busy[f.th][j]++; prune(a); prune(b);
+    f.r = { sh: !!a.length, pw: !!b.length };
+    if (a.length) a.pop(); else M.sh.hs++;
+    if (b.length) b.pop(); else M.pw.hs++;
+    for (const k of ['sh', 'pw']) { M[k].hist.push(f.r[k]); if (M[k].hist.length > 200) M[k].hist.shift(); }
+    f.v = view(); f.path = f.v === 'sh' ? f.d.sp : f.d.pp[f.th];
+    if (!f.r[f.v]) f.hs = mk('path', { d: pd(f.path), class: 'hs' }, L.e);
+    f.c.setAttribute('class', f.d.can ? 'dot can' : 'dot');
+  };
+  const api = { step(dt) {
+    T += dt;
+    while (next <= T) { spawn(); next += 70 + Math.random() * 120; }
+    if (T >= nextCfg) { n.cfg++; nextCfg = T + 9000; P.show('cfg', 'route updated · no restart', HX, 494, T, true); }
+    for (let i = fly.length - 1; i >= 0; i--) {
+      const f = fly[i], t = T - f.t0;
+      if (t < 900) { put(f.c, bz(f.s.p, t / 900)); continue; }
+      if (f.bad) {
+        if (!f.hit) { f.hit = 1; n.req++; sx[f.bad[1]]++; hit = T; R.add(HX, TOP, T); const [x, y] = bz(f.s.p, f.s.k); P.show(f.s.n, f.bad[0], x, y - 11, T); }
+        const k = (t - 900) / 380;
+        if (k >= 1) { f.c.remove(); fly.splice(i, 1); } else { put(f.c, [HX, TOP - 20 * k]); f.c.style.opacity = (1 - k).toFixed(2); }
+        continue;
+      }
+      if (t < 1150) { if (!f.in) { f.in = 1; n.req++; f.c.style.opacity = 0; thOn[f.th] = T + 240; } continue; }
+      if (f.j === undefined) take(f);
+      const wait = f.r[f.v] ? 0 : 450, t2 = t - 1150;
+      if (t2 < wait) { if (f.hs) f.hs.style.opacity = (1 - t2 / wait).toFixed(2); continue; }
+      if (f.hs) { f.hs.remove(); f.hs = null; }
+      const k = (t2 - wait) / 800;
+      if (k < 1) { f.c.style.opacity = 1; put(f.c, bz(f.path, k)); continue; }
+      if (!f.done) { f.done = 1; f.c.style.opacity = 0; f.back = T + HOLD; n.fwd++; if (f.d.n === 'api-v1') n.v1++; if (f.d.n === 'api-v2') n.v2++; }
+      if (T >= f.back) { M.sh.busy[f.j]--; M.pw.busy[f.th][f.j]--; M.sh.pool[f.j].push(T); M.pw.pool[f.th][f.j].push(T); f.c.remove(); fly.splice(i, 1); }
+    }
+    const v = view(); let idleS = 0, idleP = 0;
+    DST.forEach((d, j) => {
+      prune(M.sh.pool[j]); idleS += M.sh.pool[j].length;
+      const c = M.sh.pool[j].length + M.sh.busy[j];
+      d.es.setAttribute('stroke-width', v === 'sh' && c ? Math.min(.8 + c * .5, 4).toFixed(2) : 0);
+      TX.forEach((_, t) => {
+        const l = M.pw.pool[t][j]; prune(l); idleP += l.length;
+        const c2 = l.length + M.pw.busy[t][j];
+        d.ep[t].setAttribute('stroke-width', v === 'pw' && c2 ? Math.min(.8 + c2 * .5, 4).toFixed(2) : 0);
+      });
+    });
+    pset(v === 'sh' ? `1 shared pool · ${idleS} warm` : `4 separate pools · ${idleP} warm`);
+    thd.forEach((c, i) => c.classList.toggle('on', thOn[i] > T));
+    ring.setAttribute('opacity', Math.max(0, .8 - (T - hit) / 400).toFixed(2));
+    R.tick(T); P.tick(T);
+    st('R', fmt(n.req)); st('F', fmt(n.fwd)); st('G', fmt(n.cfg));
+    st('C', Math.round(n.v2 / ((n.v1 + n.v2) || 1) * 100) + '%');
+    const ratio = M.sh.hs ? M.pw.hs / M.sh.hs : 0, m = M[v];
+    if (ratio) st('B', ratio.toFixed(1) + '×');
+    st('U', (m.hist.length ? Math.round(m.hist.filter(Boolean).length / m.hist.length * 100) : 0) + '%');
+    st('S', fmt(m.hs));
+    st('X', ratio ? ratio.toFixed(1) + (v === 'sh' ? '× fewer' : '× more') : '–');
+    for (const [k] of SEC) st('x-' + k, fmt(sx[k]));
+  } };
+  const setMode = m => {
+    mode = m; const md = MODES[m];
+    lg.style.opacity = m === 'krust' ? 1 : .15;
+    setT(ht, md.t); st('M', md.cap);
+    st('PT', m === 'krust' ? 'Connection pool' : md.t + ' pools'); st('XL', m === 'krust' ? 'vs NGINX, Envoy' : 'vs Krust');
+    if ($o('X')) $o('X').className = m === 'krust' ? 'g' : 'r';
+    document.querySelectorAll(`#${o.sec} [data-m]`).forEach(b => b.setAttribute('aria-pressed', String(b.dataset.m === m)));
+  };
+  document.querySelectorAll(`#${o.sec} [data-m]`).forEach(b => b.addEventListener('click', () => setMode(b.dataset.m)));
+  setMode('krust');
+  api.warm = () => { for (let k = 0; k < 1500; k++) api.step(16); M.sh.hs = 0; M.pw.hs = 0; api.step(16); };
+  return api;
+};
+const H = hub({ svg: 'net', p: 'h', sec: 'top' });
+H.warm();
+if (!still) {
+  let seen = false, raf = 0, last = 0;
+  const loop = now => { H.step(Math.min(now - last, 50)); last = now; raf = requestAnimationFrame(loop); };
+  const sync = () => { cancelAnimationFrame(raf); if (seen && !document.hidden) { last = performance.now(); raf = requestAnimationFrame(loop); } };
+  const heroIO = new IntersectionObserver(es => { seen = es[0].isIntersecting; sync(); });
+  heroIO.observe(document.getElementById('stage'));
+  document.addEventListener('visibilitychange', sync);
+}
+}
 
 const feats = [
   ['Every route type','HTTPRoute, GRPCRoute, TLSRoute, TCPRoute and UDPRoute, plus BackendTLSPolicy, ListenerSet and ReferenceGrant.'],
@@ -444,7 +721,6 @@ const feats = [
 ];
 document.getElementById('cols').innerHTML = feats.map(([h, p]) => `<div><h3>${h}</h3><p>${p}</p></div>`).join('');
 
-const fmt = v => v.toLocaleString('en-US');
 const metrics = [
   ['HTTP, keep-alive','requests/s',17463,10483,fmt],
   ['HTTPS, TLS terminated','requests/s',15183,10043,fmt],
