@@ -100,7 +100,7 @@ The project is pre-1.0: fixes go to the latest release only.
   towards the proxy's in-flight limit.
 - The xDS channel between controller and proxies carries listener private
   keys. In a cluster it is protected by TLS and per-Gateway ServiceAccount
-  tokens (see [xDS security](README.md#xds-security)). `-xds-insecure` and
+  tokens (see [xDS security](docs/architecture.md#xds-security)). `-xds-insecure` and
   `-static` mode turn that off by design and are not meant for shared
   clusters.
 - The controller reads Secrets of type `kubernetes.io/tls` and creates

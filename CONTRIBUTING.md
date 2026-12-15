@@ -24,6 +24,10 @@ make test
 make e2e-local   # controller, proxy and an echo backend on this machine
 ```
 
+`make gen` regenerates `controller/gen` from `api/` and the CRDs from
+`controller/api`; `make images` builds images for this machine's platform
+(`PLATFORM=linux/amd64` for x86 nodes).
+
 Changes that affect routing or status should also pass
 `test/conformance/run.sh` (needs Docker, kind and Helm). CI runs everything
 above on pull requests, and the conformance suite on pushes to main.
@@ -55,3 +59,14 @@ the install commands of the homepage, `site/index.html`.
 
 By contributing you agree that your contributions are licensed under the
 [Apache License 2.0](LICENSE).
+
+## Running from source on kind
+
+Needs Docker, [kind](https://kind.sigs.k8s.io/), kubectl, Helm, Go and Rust
+(see [Build](README.md#build)). `test/conformance/run.sh` builds both images, loads
+them into the kind cluster `krust-gw`, installs the chart from
+`charts/krust-gateway` with those images, runs the conformance suite and
+writes its report to `.kind/conformance-report.yaml`; `CONTROLLER_IMAGE`
+and `PROXY_IMAGE` make it use given images instead. It only ever uses
+`.kind/kubeconfig`, never your default kubeconfig. Once it has run,
+`deploy/kind/smoke.yaml` works there as in step 3 of [Install](README.md#install).
