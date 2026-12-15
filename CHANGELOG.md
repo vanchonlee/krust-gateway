@@ -8,6 +8,15 @@ break the contract or flags.
 
 Security:
 
+- **The WAF did not inspect a body without `Content-Length`.** A chunked
+  request body went to the backend uninspected, so any attack in a body
+  passed the rules by being sent chunked. Such a body is now read and
+  inspected up to 64 KiB, and a longer one is answered 413 (Pingora cannot
+  forward a body it has partly read). In Enforce a body that says it is
+  longer than 64 KiB is answered 413 as well, unless the new WAFPolicy
+  field `bodyLimitAction: Pass` asks for it to be forwarded uninspected.
+  DetectionOnly forwards both unread, as before. A gRPC body is inspected
+  only when it says its length and fits.
 - **A `Host` that is not a name could be routed by one hostname and served
   as another.** Routing took the name up to the last colon and compared
   its end with a wildcard hostname, whatever else the value held. A
@@ -29,6 +38,15 @@ Security:
 
 Added (experimental):
 
+- **`WAFPolicy.spec.scope: RCE`**: only the rules against remote code
+  execution (command, PHP, Java and generic code injection, Log4Shell),
+  with the content type and path traversal rules that stop the same
+  exploits. On the openappsec data at paranoia level 1 it blocks 96% of
+  command injections and all Log4Shell payloads, and denies about 3% of
+  clean e-commerce requests, against 39% for every rule. It does not look
+  for SQL injection or XSS.
+- **`WAFPolicy.spec.bodyLimitAction`** (`Reject`, `Pass`): what Enforce
+  does with a body over 64 KiB.
 - **A web application firewall**: the OWASP Core Rule Set 4.25.0, run in
   the proxy by zentinel-modsec, before the request is forwarded.
   `GatewayParameters.spec.waf` turns it on for a Gateway; a `WAFPolicy`
@@ -38,7 +56,7 @@ Added (experimental):
   backend (rules for the others are left out) and exclusions. The most
   specific policy applies whole (GEP-713 Atomic defaults); status is in
   `status.ancestors`. The request line, headers and a body of at most
-  64 KiB are inspected; a longer body is forwarded uninspected. At most 8
+  64 KiB are inspected (see Security above for a longer one). At most 8
   different settings per Gateway. The proxy image is built with the `waf`
   feature and ships the rule set; a proxy without it answers 503 to rules
   with a policy. See [docs/design/waf.md](docs/design/waf.md).

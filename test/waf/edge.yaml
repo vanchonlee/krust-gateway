@@ -69,7 +69,8 @@ spec:
   targetRefs: [{group: gateway.networking.k8s.io, kind: HTTPRoute, name: app, sectionName: api}]
   technologies: [SQL, Java, Unix]
 ---
-# The search rule's q is free text: the SQL rules do not look at it.
+# The search rule's q is free text: the SQL rules do not look at it. Its
+# bodies over 64 KiB go uninspected.
 apiVersion: gateway.krust.io/v1alpha1
 kind: WAFPolicy
 metadata: {namespace: web, name: search, creationTimestamp: "2026-01-01T00:00:00Z"}
@@ -77,6 +78,7 @@ spec:
   targetRefs: [{group: gateway.networking.k8s.io, kind: HTTPRoute, name: app, sectionName: search}]
   exclusions:
   - {tags: [attack-sqli], target: "ARGS:q"}
+  bodyLimitAction: Pass
 ---
 apiVersion: gateway.krust.io/v1alpha1
 kind: WAFPolicy

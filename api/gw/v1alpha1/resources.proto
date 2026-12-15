@@ -138,6 +138,21 @@ message WafProfile {
   // Technologies whose rules are left out: the backend does not run them.
   repeated WafTechnology without = 4;
   repeated WafExclusion exclusions = 5;
+  // A body longer than the proxy can inspect goes to the backend
+  // uninspected; unset, it is answered 413. Set in DetectionOnly, which
+  // denies nothing.
+  bool pass_large_bodies = 6;
+  // Which attacks the rules look for.
+  WafScope scope = 7;
+}
+
+enum WafScope {
+  // Every rule of the paranoia level.
+  WAF_SCOPE_UNSPECIFIED = 0;
+  // Remote code execution: the command, PHP, Java and generic injection
+  // rules, with the content type and path traversal rules that stop the
+  // same exploits; the proxy chooses the rules.
+  WAF_SCOPE_RCE = 1;
 }
 
 enum WafTechnology {

@@ -80,7 +80,49 @@ type WAFPolicySpec struct {
 	// +listType=atomic
 	// +kubebuilder:validation:MaxItems=64
 	Exclusions []WAFExclusion `json:"exclusions,omitempty"`
+
+	// Scope is which attacks the rules look for. All runs every rule of the
+	// paranoia level. RCE runs the rules against remote code execution
+	// (command, PHP, Java and generic code injection, Log4Shell), the
+	// content type check and the path traversal rules that stop the same
+	// exploits, and allows text/plain bodies (browser beacons); it does not
+	// look for SQL injection, XSS or file inclusion, and denies far fewer
+	// clean requests. Default All.
+	//
+	// +optional
+	// +kubebuilder:default=All
+	Scope WAFScope `json:"scope,omitempty"`
+
+	// BodyLimitAction is what Enforce does with a request body longer than
+	// the proxy inspects (64 KiB): Reject answers 413, Pass forwards the
+	// body uninspected (its headers and query string are still inspected).
+	// A body of unknown length (chunked) is inspected; one that turns out
+	// longer is answered 413 either way, as the proxy cannot forward a body
+	// it has partly read. DetectionOnly always passes. Default Reject.
+	//
+	// +optional
+	BodyLimitAction WAFBodyLimitAction `json:"bodyLimitAction,omitempty"`
 }
+
+// WAFScope is which attacks the rules look for.
+//
+// +kubebuilder:validation:Enum=All;RCE
+type WAFScope string
+
+const (
+	WAFScopeAll WAFScope = "All"
+	WAFScopeRCE WAFScope = "RCE"
+)
+
+// WAFBodyLimitAction is what Enforce does with a body too long to inspect.
+//
+// +kubebuilder:validation:Enum=Reject;Pass
+type WAFBodyLimitAction string
+
+const (
+	WAFBodyLimitReject WAFBodyLimitAction = "Reject"
+	WAFBodyLimitPass   WAFBodyLimitAction = "Pass"
+)
 
 // WAFMode is what a rule match does.
 //

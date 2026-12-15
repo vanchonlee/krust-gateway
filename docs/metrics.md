@@ -102,9 +102,9 @@ For route rules with a WAFPolicy that is not `Disabled`
 
 | Metric | Type | Labels | Meaning |
 | --- | --- | --- | --- |
-| `gw_waf_requests_total` | counter | `port`, `route`, `result` | Requests inspected: `allowed`, `denied`, `detected` (DetectionOnly: the rules would have denied it, and it was forwarded), `unavailable` (the profile could not be compiled, or the proxy is built without the WAF: answered 503) or `error` (the rules engine failed on the request: answered 500, forwarded in DetectionOnly). |
+| `gw_waf_requests_total` | counter | `port`, `route`, `result` | Requests inspected: `allowed`, `denied`, `too_large` (Enforce: a body over 64 KiB, answered 413), `detected` (DetectionOnly: the rules would have denied it, and it was forwarded), `unavailable` (the profile could not be compiled, or the proxy is built without the WAF: answered 503) or `error` (the rules engine failed on the request: answered 500, forwarded in DetectionOnly). |
 | `gw_waf_rule_matches_total` | counter | `rule`, `result` | Requests each rule matched, by the request's result. With the Core Rule Set a denied request matches the rules that scored it and 949110, the one that compared the score with the threshold. Rules can match an allowed request too, below the threshold. |
-| `gw_waf_bodies_not_inspected_total` | counter | `port`, `route`, `reason` | Request bodies forwarded without the rules reading them: `too_large` (over 64 KiB) or `unknown_length` (no `Content-Length`, as a chunked HTTP/1.1 body). Headers and the query string were still inspected. |
+| `gw_waf_bodies_not_inspected_total` | counter | `port`, `route`, `reason` | Request bodies forwarded without the rules reading them: `too_large` (says it is over 64 KiB, with `bodyLimitAction: Pass`, in DetectionOnly, or gRPC) or `unknown_length` (no `Content-Length`, as a chunked HTTP/1.1 body, in DetectionOnly or gRPC). Headers and the query string were still inspected. |
 | `gw_waf_inspection_duration_seconds` | histogram | `port`, `route` | Time spent running the rules on a request, not counting the wait for its body. Buckets from 50 µs to 1 s. |
 
 The access log line of such a request has `"waf"`, the result, and

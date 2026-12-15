@@ -291,13 +291,15 @@ spec:
   - {group: gateway.networking.k8s.io, kind: HTTPRoute, name: shop, sectionName: api}
   mode: Enforce          # or DetectionOnly, Disabled
   paranoiaLevel: 1
+  scope: All             # or RCE: only the rules against remote code execution
   technologies: [SQL, Java, Unix]   # leave out the rules for the others
   exclusions:
   - {tags: [attack-sqli], target: "ARGS:q"}
 ```
 
-The request line, headers and a body of at most 64 KiB are inspected; a
-longer body, or one of unknown length, is forwarded uninspected. Design,
+The request line, headers and a body of at most 64 KiB, chunked or not,
+are inspected. In Enforce a longer body is answered 413; `bodyLimitAction:
+Pass` forwards one that says its length uninspected instead. Design,
 measurements and what other WAFs do: [docs/design/waf.md](docs/design/waf.md).
 
 The proxy is configured by the controller through `GW_*` environment

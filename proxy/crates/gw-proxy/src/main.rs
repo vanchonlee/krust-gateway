@@ -310,6 +310,8 @@ impl GatewayProxy {
                 waf::Verdict::Failed if w.detection_only => ("error", None),
                 waf::Verdict::Failed => ("error", Some(http::StatusCode::INTERNAL_SERVER_ERROR)),
                 waf::Verdict::Deny { .. } if w.detection_only => ("detected", None),
+                // Never in DetectionOnly: it passes large bodies.
+                waf::Verdict::TooLarge => ("too_large", Some(http::StatusCode::PAYLOAD_TOO_LARGE)),
                 waf::Verdict::Deny { status, .. } => {
                     ("denied", Some(http::StatusCode::from_u16(status).unwrap_or(http::StatusCode::FORBIDDEN)))
                 }

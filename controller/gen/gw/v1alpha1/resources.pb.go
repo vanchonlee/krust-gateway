@@ -158,6 +158,56 @@ func (ClientValidationMode) EnumDescriptor() ([]byte, []int) {
 	return file_gw_v1alpha1_resources_proto_rawDescGZIP(), []int{1}
 }
 
+type WafScope int32
+
+const (
+	// Every rule of the paranoia level.
+	WafScope_WAF_SCOPE_UNSPECIFIED WafScope = 0
+	// Remote code execution: the command, PHP, Java and generic injection
+	// rules, with the content type and path traversal rules that stop the
+	// same exploits; the proxy chooses the rules.
+	WafScope_WAF_SCOPE_RCE WafScope = 1
+)
+
+// Enum value maps for WafScope.
+var (
+	WafScope_name = map[int32]string{
+		0: "WAF_SCOPE_UNSPECIFIED",
+		1: "WAF_SCOPE_RCE",
+	}
+	WafScope_value = map[string]int32{
+		"WAF_SCOPE_UNSPECIFIED": 0,
+		"WAF_SCOPE_RCE":         1,
+	}
+)
+
+func (x WafScope) Enum() *WafScope {
+	p := new(WafScope)
+	*p = x
+	return p
+}
+
+func (x WafScope) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (WafScope) Descriptor() protoreflect.EnumDescriptor {
+	return file_gw_v1alpha1_resources_proto_enumTypes[2].Descriptor()
+}
+
+func (WafScope) Type() protoreflect.EnumType {
+	return &file_gw_v1alpha1_resources_proto_enumTypes[2]
+}
+
+func (x WafScope) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use WafScope.Descriptor instead.
+func (WafScope) EnumDescriptor() ([]byte, []int) {
+	return file_gw_v1alpha1_resources_proto_rawDescGZIP(), []int{2}
+}
+
 type WafTechnology int32
 
 const (
@@ -203,11 +253,11 @@ func (x WafTechnology) String() string {
 }
 
 func (WafTechnology) Descriptor() protoreflect.EnumDescriptor {
-	return file_gw_v1alpha1_resources_proto_enumTypes[2].Descriptor()
+	return file_gw_v1alpha1_resources_proto_enumTypes[3].Descriptor()
 }
 
 func (WafTechnology) Type() protoreflect.EnumType {
-	return &file_gw_v1alpha1_resources_proto_enumTypes[2]
+	return &file_gw_v1alpha1_resources_proto_enumTypes[3]
 }
 
 func (x WafTechnology) Number() protoreflect.EnumNumber {
@@ -216,7 +266,7 @@ func (x WafTechnology) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use WafTechnology.Descriptor instead.
 func (WafTechnology) EnumDescriptor() ([]byte, []int) {
-	return file_gw_v1alpha1_resources_proto_rawDescGZIP(), []int{2}
+	return file_gw_v1alpha1_resources_proto_rawDescGZIP(), []int{3}
 }
 
 type RouteKind int32
@@ -261,11 +311,11 @@ func (x RouteKind) String() string {
 }
 
 func (RouteKind) Descriptor() protoreflect.EnumDescriptor {
-	return file_gw_v1alpha1_resources_proto_enumTypes[3].Descriptor()
+	return file_gw_v1alpha1_resources_proto_enumTypes[4].Descriptor()
 }
 
 func (RouteKind) Type() protoreflect.EnumType {
-	return &file_gw_v1alpha1_resources_proto_enumTypes[3]
+	return &file_gw_v1alpha1_resources_proto_enumTypes[4]
 }
 
 func (x RouteKind) Number() protoreflect.EnumNumber {
@@ -274,7 +324,7 @@ func (x RouteKind) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use RouteKind.Descriptor instead.
 func (RouteKind) EnumDescriptor() ([]byte, []int) {
-	return file_gw_v1alpha1_resources_proto_rawDescGZIP(), []int{3}
+	return file_gw_v1alpha1_resources_proto_rawDescGZIP(), []int{4}
 }
 
 type PathMatchType int32
@@ -315,11 +365,11 @@ func (x PathMatchType) String() string {
 }
 
 func (PathMatchType) Descriptor() protoreflect.EnumDescriptor {
-	return file_gw_v1alpha1_resources_proto_enumTypes[4].Descriptor()
+	return file_gw_v1alpha1_resources_proto_enumTypes[5].Descriptor()
 }
 
 func (PathMatchType) Type() protoreflect.EnumType {
-	return &file_gw_v1alpha1_resources_proto_enumTypes[4]
+	return &file_gw_v1alpha1_resources_proto_enumTypes[5]
 }
 
 func (x PathMatchType) Number() protoreflect.EnumNumber {
@@ -328,7 +378,7 @@ func (x PathMatchType) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use PathMatchType.Descriptor instead.
 func (PathMatchType) EnumDescriptor() ([]byte, []int) {
-	return file_gw_v1alpha1_resources_proto_rawDescGZIP(), []int{4}
+	return file_gw_v1alpha1_resources_proto_rawDescGZIP(), []int{5}
 }
 
 type StringMatchType int32
@@ -365,11 +415,11 @@ func (x StringMatchType) String() string {
 }
 
 func (StringMatchType) Descriptor() protoreflect.EnumDescriptor {
-	return file_gw_v1alpha1_resources_proto_enumTypes[5].Descriptor()
+	return file_gw_v1alpha1_resources_proto_enumTypes[6].Descriptor()
 }
 
 func (StringMatchType) Type() protoreflect.EnumType {
-	return &file_gw_v1alpha1_resources_proto_enumTypes[5]
+	return &file_gw_v1alpha1_resources_proto_enumTypes[6]
 }
 
 func (x StringMatchType) Number() protoreflect.EnumNumber {
@@ -378,7 +428,7 @@ func (x StringMatchType) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use StringMatchType.Descriptor instead.
 func (StringMatchType) EnumDescriptor() ([]byte, []int) {
-	return file_gw_v1alpha1_resources_proto_rawDescGZIP(), []int{5}
+	return file_gw_v1alpha1_resources_proto_rawDescGZIP(), []int{6}
 }
 
 type ExternalAuthProtocol int32
@@ -415,11 +465,11 @@ func (x ExternalAuthProtocol) String() string {
 }
 
 func (ExternalAuthProtocol) Descriptor() protoreflect.EnumDescriptor {
-	return file_gw_v1alpha1_resources_proto_enumTypes[6].Descriptor()
+	return file_gw_v1alpha1_resources_proto_enumTypes[7].Descriptor()
 }
 
 func (ExternalAuthProtocol) Type() protoreflect.EnumType {
-	return &file_gw_v1alpha1_resources_proto_enumTypes[6]
+	return &file_gw_v1alpha1_resources_proto_enumTypes[7]
 }
 
 func (x ExternalAuthProtocol) Number() protoreflect.EnumNumber {
@@ -428,7 +478,7 @@ func (x ExternalAuthProtocol) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use ExternalAuthProtocol.Descriptor instead.
 func (ExternalAuthProtocol) EnumDescriptor() ([]byte, []int) {
-	return file_gw_v1alpha1_resources_proto_rawDescGZIP(), []int{6}
+	return file_gw_v1alpha1_resources_proto_rawDescGZIP(), []int{7}
 }
 
 type SessionPersistenceType int32
@@ -464,11 +514,11 @@ func (x SessionPersistenceType) String() string {
 }
 
 func (SessionPersistenceType) Descriptor() protoreflect.EnumDescriptor {
-	return file_gw_v1alpha1_resources_proto_enumTypes[7].Descriptor()
+	return file_gw_v1alpha1_resources_proto_enumTypes[8].Descriptor()
 }
 
 func (SessionPersistenceType) Type() protoreflect.EnumType {
-	return &file_gw_v1alpha1_resources_proto_enumTypes[7]
+	return &file_gw_v1alpha1_resources_proto_enumTypes[8]
 }
 
 func (x SessionPersistenceType) Number() protoreflect.EnumNumber {
@@ -477,7 +527,7 @@ func (x SessionPersistenceType) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use SessionPersistenceType.Descriptor instead.
 func (SessionPersistenceType) EnumDescriptor() ([]byte, []int) {
-	return file_gw_v1alpha1_resources_proto_rawDescGZIP(), []int{7}
+	return file_gw_v1alpha1_resources_proto_rawDescGZIP(), []int{8}
 }
 
 type TlsMode int32
@@ -515,11 +565,11 @@ func (x TlsMode) String() string {
 }
 
 func (TlsMode) Descriptor() protoreflect.EnumDescriptor {
-	return file_gw_v1alpha1_resources_proto_enumTypes[8].Descriptor()
+	return file_gw_v1alpha1_resources_proto_enumTypes[9].Descriptor()
 }
 
 func (TlsMode) Type() protoreflect.EnumType {
-	return &file_gw_v1alpha1_resources_proto_enumTypes[8]
+	return &file_gw_v1alpha1_resources_proto_enumTypes[9]
 }
 
 func (x TlsMode) Number() protoreflect.EnumNumber {
@@ -528,7 +578,7 @@ func (x TlsMode) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use TlsMode.Descriptor instead.
 func (TlsMode) EnumDescriptor() ([]byte, []int) {
-	return file_gw_v1alpha1_resources_proto_rawDescGZIP(), []int{8}
+	return file_gw_v1alpha1_resources_proto_rawDescGZIP(), []int{9}
 }
 
 // From the Service port's appProtocol.
@@ -574,11 +624,11 @@ func (x AppProtocol) String() string {
 }
 
 func (AppProtocol) Descriptor() protoreflect.EnumDescriptor {
-	return file_gw_v1alpha1_resources_proto_enumTypes[9].Descriptor()
+	return file_gw_v1alpha1_resources_proto_enumTypes[10].Descriptor()
 }
 
 func (AppProtocol) Type() protoreflect.EnumType {
-	return &file_gw_v1alpha1_resources_proto_enumTypes[9]
+	return &file_gw_v1alpha1_resources_proto_enumTypes[10]
 }
 
 func (x AppProtocol) Number() protoreflect.EnumNumber {
@@ -587,7 +637,7 @@ func (x AppProtocol) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use AppProtocol.Descriptor instead.
 func (AppProtocol) EnumDescriptor() ([]byte, []int) {
-	return file_gw_v1alpha1_resources_proto_rawDescGZIP(), []int{9}
+	return file_gw_v1alpha1_resources_proto_rawDescGZIP(), []int{10}
 }
 
 type LoadBalancing int32
@@ -628,11 +678,11 @@ func (x LoadBalancing) String() string {
 }
 
 func (LoadBalancing) Descriptor() protoreflect.EnumDescriptor {
-	return file_gw_v1alpha1_resources_proto_enumTypes[10].Descriptor()
+	return file_gw_v1alpha1_resources_proto_enumTypes[11].Descriptor()
 }
 
 func (LoadBalancing) Type() protoreflect.EnumType {
-	return &file_gw_v1alpha1_resources_proto_enumTypes[10]
+	return &file_gw_v1alpha1_resources_proto_enumTypes[11]
 }
 
 func (x LoadBalancing) Number() protoreflect.EnumNumber {
@@ -641,7 +691,7 @@ func (x LoadBalancing) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use LoadBalancing.Descriptor instead.
 func (LoadBalancing) EnumDescriptor() ([]byte, []int) {
-	return file_gw_v1alpha1_resources_proto_rawDescGZIP(), []int{10}
+	return file_gw_v1alpha1_resources_proto_rawDescGZIP(), []int{11}
 }
 
 // Listener is one port on a Gateway. Gateway API listeners that share a port,
@@ -1005,8 +1055,14 @@ type WafProfile struct {
 	// CRS paranoia level, 1 to 4.
 	ParanoiaLevel uint32 `protobuf:"varint,3,opt,name=paranoia_level,json=paranoiaLevel,proto3" json:"paranoia_level,omitempty"`
 	// Technologies whose rules are left out: the backend does not run them.
-	Without       []WafTechnology `protobuf:"varint,4,rep,packed,name=without,proto3,enum=gw.v1alpha1.WafTechnology" json:"without,omitempty"`
-	Exclusions    []*WafExclusion `protobuf:"bytes,5,rep,name=exclusions,proto3" json:"exclusions,omitempty"`
+	Without    []WafTechnology `protobuf:"varint,4,rep,packed,name=without,proto3,enum=gw.v1alpha1.WafTechnology" json:"without,omitempty"`
+	Exclusions []*WafExclusion `protobuf:"bytes,5,rep,name=exclusions,proto3" json:"exclusions,omitempty"`
+	// A body longer than the proxy can inspect goes to the backend
+	// uninspected; unset, it is answered 413. Set in DetectionOnly, which
+	// denies nothing.
+	PassLargeBodies bool `protobuf:"varint,6,opt,name=pass_large_bodies,json=passLargeBodies,proto3" json:"pass_large_bodies,omitempty"`
+	// Which attacks the rules look for.
+	Scope         WafScope `protobuf:"varint,7,opt,name=scope,proto3,enum=gw.v1alpha1.WafScope" json:"scope,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1074,6 +1130,20 @@ func (x *WafProfile) GetExclusions() []*WafExclusion {
 		return x.Exclusions
 	}
 	return nil
+}
+
+func (x *WafProfile) GetPassLargeBodies() bool {
+	if x != nil {
+		return x.PassLargeBodies
+	}
+	return false
+}
+
+func (x *WafProfile) GetScope() WafScope {
+	if x != nil {
+		return x.Scope
+	}
+	return WafScope_WAF_SCOPE_UNSPECIFIED
 }
 
 // WafExclusion leaves rules out, by ID or tag: for the whole request, or for
@@ -3111,7 +3181,7 @@ const file_gw_v1alpha1_resources_proto_rawDesc = "" +
 	"\btimeouts\x18\x05 \x01(\v2\x15.gw.v1alpha1.TimeoutsR\btimeouts\x12(\n" +
 	"\x05retry\x18\x06 \x01(\v2\x12.gw.v1alpha1.RetryR\x05retry\x12P\n" +
 	"\x13session_persistence\x18\a \x01(\v2\x1f.gw.v1alpha1.SessionPersistenceR\x12sessionPersistence\x12)\n" +
-	"\x03waf\x18\b \x01(\v2\x17.gw.v1alpha1.WafProfileR\x03waf\"\xdf\x01\n" +
+	"\x03waf\x18\b \x01(\v2\x17.gw.v1alpha1.WafProfileR\x03waf\"\xb8\x02\n" +
 	"\n" +
 	"WafProfile\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12%\n" +
@@ -3120,7 +3190,9 @@ const file_gw_v1alpha1_resources_proto_rawDesc = "" +
 	"\awithout\x18\x04 \x03(\x0e2\x1a.gw.v1alpha1.WafTechnologyR\awithout\x129\n" +
 	"\n" +
 	"exclusions\x18\x05 \x03(\v2\x19.gw.v1alpha1.WafExclusionR\n" +
-	"exclusions\"U\n" +
+	"exclusions\x12*\n" +
+	"\x11pass_large_bodies\x18\x06 \x01(\bR\x0fpassLargeBodies\x12+\n" +
+	"\x05scope\x18\a \x01(\x0e2\x15.gw.v1alpha1.WafScopeR\x05scope\"U\n" +
 	"\fWafExclusion\x12\x19\n" +
 	"\brule_ids\x18\x01 \x03(\rR\aruleIds\x12\x12\n" +
 	"\x04tags\x18\x02 \x03(\tR\x04tags\x12\x16\n" +
@@ -3274,7 +3346,10 @@ const file_gw_v1alpha1_resources_proto_rawDesc = "" +
 	"\x14ClientValidationMode\x12&\n" +
 	"\"CLIENT_VALIDATION_MODE_UNSPECIFIED\x10\x00\x12+\n" +
 	"'CLIENT_VALIDATION_MODE_ALLOW_VALID_ONLY\x10\x01\x122\n" +
-	".CLIENT_VALIDATION_MODE_ALLOW_INSECURE_FALLBACK\x10\x02*\xc8\x01\n" +
+	".CLIENT_VALIDATION_MODE_ALLOW_INSECURE_FALLBACK\x10\x02*8\n" +
+	"\bWafScope\x12\x19\n" +
+	"\x15WAF_SCOPE_UNSPECIFIED\x10\x00\x12\x11\n" +
+	"\rWAF_SCOPE_RCE\x10\x01*\xc8\x01\n" +
 	"\rWafTechnology\x12\x1e\n" +
 	"\x1aWAF_TECHNOLOGY_UNSPECIFIED\x10\x00\x12\x16\n" +
 	"\x12WAF_TECHNOLOGY_SQL\x10\x01\x12\x16\n" +
@@ -3335,111 +3410,113 @@ func file_gw_v1alpha1_resources_proto_rawDescGZIP() []byte {
 	return file_gw_v1alpha1_resources_proto_rawDescData
 }
 
-var file_gw_v1alpha1_resources_proto_enumTypes = make([]protoimpl.EnumInfo, 11)
+var file_gw_v1alpha1_resources_proto_enumTypes = make([]protoimpl.EnumInfo, 12)
 var file_gw_v1alpha1_resources_proto_msgTypes = make([]protoimpl.MessageInfo, 32)
 var file_gw_v1alpha1_resources_proto_goTypes = []any{
 	(Protocol)(0),               // 0: gw.v1alpha1.Protocol
 	(ClientValidationMode)(0),   // 1: gw.v1alpha1.ClientValidationMode
-	(WafTechnology)(0),          // 2: gw.v1alpha1.WafTechnology
-	(RouteKind)(0),              // 3: gw.v1alpha1.RouteKind
-	(PathMatchType)(0),          // 4: gw.v1alpha1.PathMatchType
-	(StringMatchType)(0),        // 5: gw.v1alpha1.StringMatchType
-	(ExternalAuthProtocol)(0),   // 6: gw.v1alpha1.ExternalAuthProtocol
-	(SessionPersistenceType)(0), // 7: gw.v1alpha1.SessionPersistenceType
-	(TlsMode)(0),                // 8: gw.v1alpha1.TlsMode
-	(AppProtocol)(0),            // 9: gw.v1alpha1.AppProtocol
-	(LoadBalancing)(0),          // 10: gw.v1alpha1.LoadBalancing
-	(*Listener)(nil),            // 11: gw.v1alpha1.Listener
-	(*ClientValidation)(nil),    // 12: gw.v1alpha1.ClientValidation
-	(*HttpRouteTable)(nil),      // 13: gw.v1alpha1.HttpRouteTable
-	(*HttpRule)(nil),            // 14: gw.v1alpha1.HttpRule
-	(*WafProfile)(nil),          // 15: gw.v1alpha1.WafProfile
-	(*WafExclusion)(nil),        // 16: gw.v1alpha1.WafExclusion
-	(*RouteRef)(nil),            // 17: gw.v1alpha1.RouteRef
-	(*HttpMatch)(nil),           // 18: gw.v1alpha1.HttpMatch
-	(*PathMatch)(nil),           // 19: gw.v1alpha1.PathMatch
-	(*HeaderMatch)(nil),         // 20: gw.v1alpha1.HeaderMatch
-	(*QueryParamMatch)(nil),     // 21: gw.v1alpha1.QueryParamMatch
-	(*HttpFilter)(nil),          // 22: gw.v1alpha1.HttpFilter
-	(*HeaderModifier)(nil),      // 23: gw.v1alpha1.HeaderModifier
-	(*Header)(nil),              // 24: gw.v1alpha1.Header
-	(*RequestRedirect)(nil),     // 25: gw.v1alpha1.RequestRedirect
-	(*UrlRewrite)(nil),          // 26: gw.v1alpha1.UrlRewrite
-	(*PathRewrite)(nil),         // 27: gw.v1alpha1.PathRewrite
-	(*RequestMirror)(nil),       // 28: gw.v1alpha1.RequestMirror
-	(*CorsPolicy)(nil),          // 29: gw.v1alpha1.CorsPolicy
-	(*ExternalAuth)(nil),        // 30: gw.v1alpha1.ExternalAuth
-	(*WeightedBackend)(nil),     // 31: gw.v1alpha1.WeightedBackend
-	(*Timeouts)(nil),            // 32: gw.v1alpha1.Timeouts
-	(*Retry)(nil),               // 33: gw.v1alpha1.Retry
-	(*SessionPersistence)(nil),  // 34: gw.v1alpha1.SessionPersistence
-	(*TlsRouteTable)(nil),       // 35: gw.v1alpha1.TlsRouteTable
-	(*L4RouteTable)(nil),        // 36: gw.v1alpha1.L4RouteTable
-	(*Backend)(nil),             // 37: gw.v1alpha1.Backend
-	(*BackendTls)(nil),          // 38: gw.v1alpha1.BackendTls
-	(*SubjectAltName)(nil),      // 39: gw.v1alpha1.SubjectAltName
-	(*EndpointSet)(nil),         // 40: gw.v1alpha1.EndpointSet
-	(*Endpoint)(nil),            // 41: gw.v1alpha1.Endpoint
-	(*Cert)(nil),                // 42: gw.v1alpha1.Cert
-	(*durationpb.Duration)(nil), // 43: google.protobuf.Duration
+	(WafScope)(0),               // 2: gw.v1alpha1.WafScope
+	(WafTechnology)(0),          // 3: gw.v1alpha1.WafTechnology
+	(RouteKind)(0),              // 4: gw.v1alpha1.RouteKind
+	(PathMatchType)(0),          // 5: gw.v1alpha1.PathMatchType
+	(StringMatchType)(0),        // 6: gw.v1alpha1.StringMatchType
+	(ExternalAuthProtocol)(0),   // 7: gw.v1alpha1.ExternalAuthProtocol
+	(SessionPersistenceType)(0), // 8: gw.v1alpha1.SessionPersistenceType
+	(TlsMode)(0),                // 9: gw.v1alpha1.TlsMode
+	(AppProtocol)(0),            // 10: gw.v1alpha1.AppProtocol
+	(LoadBalancing)(0),          // 11: gw.v1alpha1.LoadBalancing
+	(*Listener)(nil),            // 12: gw.v1alpha1.Listener
+	(*ClientValidation)(nil),    // 13: gw.v1alpha1.ClientValidation
+	(*HttpRouteTable)(nil),      // 14: gw.v1alpha1.HttpRouteTable
+	(*HttpRule)(nil),            // 15: gw.v1alpha1.HttpRule
+	(*WafProfile)(nil),          // 16: gw.v1alpha1.WafProfile
+	(*WafExclusion)(nil),        // 17: gw.v1alpha1.WafExclusion
+	(*RouteRef)(nil),            // 18: gw.v1alpha1.RouteRef
+	(*HttpMatch)(nil),           // 19: gw.v1alpha1.HttpMatch
+	(*PathMatch)(nil),           // 20: gw.v1alpha1.PathMatch
+	(*HeaderMatch)(nil),         // 21: gw.v1alpha1.HeaderMatch
+	(*QueryParamMatch)(nil),     // 22: gw.v1alpha1.QueryParamMatch
+	(*HttpFilter)(nil),          // 23: gw.v1alpha1.HttpFilter
+	(*HeaderModifier)(nil),      // 24: gw.v1alpha1.HeaderModifier
+	(*Header)(nil),              // 25: gw.v1alpha1.Header
+	(*RequestRedirect)(nil),     // 26: gw.v1alpha1.RequestRedirect
+	(*UrlRewrite)(nil),          // 27: gw.v1alpha1.UrlRewrite
+	(*PathRewrite)(nil),         // 28: gw.v1alpha1.PathRewrite
+	(*RequestMirror)(nil),       // 29: gw.v1alpha1.RequestMirror
+	(*CorsPolicy)(nil),          // 30: gw.v1alpha1.CorsPolicy
+	(*ExternalAuth)(nil),        // 31: gw.v1alpha1.ExternalAuth
+	(*WeightedBackend)(nil),     // 32: gw.v1alpha1.WeightedBackend
+	(*Timeouts)(nil),            // 33: gw.v1alpha1.Timeouts
+	(*Retry)(nil),               // 34: gw.v1alpha1.Retry
+	(*SessionPersistence)(nil),  // 35: gw.v1alpha1.SessionPersistence
+	(*TlsRouteTable)(nil),       // 36: gw.v1alpha1.TlsRouteTable
+	(*L4RouteTable)(nil),        // 37: gw.v1alpha1.L4RouteTable
+	(*Backend)(nil),             // 38: gw.v1alpha1.Backend
+	(*BackendTls)(nil),          // 39: gw.v1alpha1.BackendTls
+	(*SubjectAltName)(nil),      // 40: gw.v1alpha1.SubjectAltName
+	(*EndpointSet)(nil),         // 41: gw.v1alpha1.EndpointSet
+	(*Endpoint)(nil),            // 42: gw.v1alpha1.Endpoint
+	(*Cert)(nil),                // 43: gw.v1alpha1.Cert
+	(*durationpb.Duration)(nil), // 44: google.protobuf.Duration
 }
 var file_gw_v1alpha1_resources_proto_depIdxs = []int32{
 	0,  // 0: gw.v1alpha1.Listener.protocol:type_name -> gw.v1alpha1.Protocol
-	12, // 1: gw.v1alpha1.Listener.client_validation:type_name -> gw.v1alpha1.ClientValidation
+	13, // 1: gw.v1alpha1.Listener.client_validation:type_name -> gw.v1alpha1.ClientValidation
 	1,  // 2: gw.v1alpha1.ClientValidation.mode:type_name -> gw.v1alpha1.ClientValidationMode
-	14, // 3: gw.v1alpha1.HttpRouteTable.rules:type_name -> gw.v1alpha1.HttpRule
-	22, // 4: gw.v1alpha1.HttpRouteTable.listener_filters:type_name -> gw.v1alpha1.HttpFilter
-	17, // 5: gw.v1alpha1.HttpRule.source:type_name -> gw.v1alpha1.RouteRef
-	18, // 6: gw.v1alpha1.HttpRule.match:type_name -> gw.v1alpha1.HttpMatch
-	22, // 7: gw.v1alpha1.HttpRule.filters:type_name -> gw.v1alpha1.HttpFilter
-	31, // 8: gw.v1alpha1.HttpRule.backends:type_name -> gw.v1alpha1.WeightedBackend
-	32, // 9: gw.v1alpha1.HttpRule.timeouts:type_name -> gw.v1alpha1.Timeouts
-	33, // 10: gw.v1alpha1.HttpRule.retry:type_name -> gw.v1alpha1.Retry
-	34, // 11: gw.v1alpha1.HttpRule.session_persistence:type_name -> gw.v1alpha1.SessionPersistence
-	15, // 12: gw.v1alpha1.HttpRule.waf:type_name -> gw.v1alpha1.WafProfile
-	2,  // 13: gw.v1alpha1.WafProfile.without:type_name -> gw.v1alpha1.WafTechnology
-	16, // 14: gw.v1alpha1.WafProfile.exclusions:type_name -> gw.v1alpha1.WafExclusion
-	3,  // 15: gw.v1alpha1.RouteRef.kind:type_name -> gw.v1alpha1.RouteKind
-	19, // 16: gw.v1alpha1.HttpMatch.path:type_name -> gw.v1alpha1.PathMatch
-	20, // 17: gw.v1alpha1.HttpMatch.headers:type_name -> gw.v1alpha1.HeaderMatch
-	21, // 18: gw.v1alpha1.HttpMatch.query_params:type_name -> gw.v1alpha1.QueryParamMatch
-	4,  // 19: gw.v1alpha1.PathMatch.type:type_name -> gw.v1alpha1.PathMatchType
-	5,  // 20: gw.v1alpha1.HeaderMatch.type:type_name -> gw.v1alpha1.StringMatchType
-	5,  // 21: gw.v1alpha1.QueryParamMatch.type:type_name -> gw.v1alpha1.StringMatchType
-	23, // 22: gw.v1alpha1.HttpFilter.request_header_modifier:type_name -> gw.v1alpha1.HeaderModifier
-	23, // 23: gw.v1alpha1.HttpFilter.response_header_modifier:type_name -> gw.v1alpha1.HeaderModifier
-	25, // 24: gw.v1alpha1.HttpFilter.request_redirect:type_name -> gw.v1alpha1.RequestRedirect
-	26, // 25: gw.v1alpha1.HttpFilter.url_rewrite:type_name -> gw.v1alpha1.UrlRewrite
-	28, // 26: gw.v1alpha1.HttpFilter.request_mirror:type_name -> gw.v1alpha1.RequestMirror
-	29, // 27: gw.v1alpha1.HttpFilter.cors:type_name -> gw.v1alpha1.CorsPolicy
-	30, // 28: gw.v1alpha1.HttpFilter.external_auth:type_name -> gw.v1alpha1.ExternalAuth
-	24, // 29: gw.v1alpha1.HeaderModifier.set:type_name -> gw.v1alpha1.Header
-	24, // 30: gw.v1alpha1.HeaderModifier.add:type_name -> gw.v1alpha1.Header
-	27, // 31: gw.v1alpha1.RequestRedirect.path:type_name -> gw.v1alpha1.PathRewrite
-	27, // 32: gw.v1alpha1.UrlRewrite.path:type_name -> gw.v1alpha1.PathRewrite
-	6,  // 33: gw.v1alpha1.ExternalAuth.protocol:type_name -> gw.v1alpha1.ExternalAuthProtocol
-	22, // 34: gw.v1alpha1.WeightedBackend.filters:type_name -> gw.v1alpha1.HttpFilter
-	43, // 35: gw.v1alpha1.Timeouts.request:type_name -> google.protobuf.Duration
-	43, // 36: gw.v1alpha1.Timeouts.backend_request:type_name -> google.protobuf.Duration
-	43, // 37: gw.v1alpha1.Retry.backoff:type_name -> google.protobuf.Duration
-	7,  // 38: gw.v1alpha1.SessionPersistence.type:type_name -> gw.v1alpha1.SessionPersistenceType
-	43, // 39: gw.v1alpha1.SessionPersistence.absolute_timeout:type_name -> google.protobuf.Duration
-	8,  // 40: gw.v1alpha1.TlsRouteTable.mode:type_name -> gw.v1alpha1.TlsMode
-	17, // 41: gw.v1alpha1.TlsRouteTable.source:type_name -> gw.v1alpha1.RouteRef
-	31, // 42: gw.v1alpha1.TlsRouteTable.backends:type_name -> gw.v1alpha1.WeightedBackend
-	0,  // 43: gw.v1alpha1.L4RouteTable.protocol:type_name -> gw.v1alpha1.Protocol
-	17, // 44: gw.v1alpha1.L4RouteTable.source:type_name -> gw.v1alpha1.RouteRef
-	31, // 45: gw.v1alpha1.L4RouteTable.backends:type_name -> gw.v1alpha1.WeightedBackend
-	9,  // 46: gw.v1alpha1.Backend.app_protocol:type_name -> gw.v1alpha1.AppProtocol
-	10, // 47: gw.v1alpha1.Backend.load_balancing:type_name -> gw.v1alpha1.LoadBalancing
-	38, // 48: gw.v1alpha1.Backend.tls:type_name -> gw.v1alpha1.BackendTls
-	39, // 49: gw.v1alpha1.BackendTls.subject_alt_names:type_name -> gw.v1alpha1.SubjectAltName
-	41, // 50: gw.v1alpha1.EndpointSet.endpoints:type_name -> gw.v1alpha1.Endpoint
-	51, // [51:51] is the sub-list for method output_type
-	51, // [51:51] is the sub-list for method input_type
-	51, // [51:51] is the sub-list for extension type_name
-	51, // [51:51] is the sub-list for extension extendee
-	0,  // [0:51] is the sub-list for field type_name
+	15, // 3: gw.v1alpha1.HttpRouteTable.rules:type_name -> gw.v1alpha1.HttpRule
+	23, // 4: gw.v1alpha1.HttpRouteTable.listener_filters:type_name -> gw.v1alpha1.HttpFilter
+	18, // 5: gw.v1alpha1.HttpRule.source:type_name -> gw.v1alpha1.RouteRef
+	19, // 6: gw.v1alpha1.HttpRule.match:type_name -> gw.v1alpha1.HttpMatch
+	23, // 7: gw.v1alpha1.HttpRule.filters:type_name -> gw.v1alpha1.HttpFilter
+	32, // 8: gw.v1alpha1.HttpRule.backends:type_name -> gw.v1alpha1.WeightedBackend
+	33, // 9: gw.v1alpha1.HttpRule.timeouts:type_name -> gw.v1alpha1.Timeouts
+	34, // 10: gw.v1alpha1.HttpRule.retry:type_name -> gw.v1alpha1.Retry
+	35, // 11: gw.v1alpha1.HttpRule.session_persistence:type_name -> gw.v1alpha1.SessionPersistence
+	16, // 12: gw.v1alpha1.HttpRule.waf:type_name -> gw.v1alpha1.WafProfile
+	3,  // 13: gw.v1alpha1.WafProfile.without:type_name -> gw.v1alpha1.WafTechnology
+	17, // 14: gw.v1alpha1.WafProfile.exclusions:type_name -> gw.v1alpha1.WafExclusion
+	2,  // 15: gw.v1alpha1.WafProfile.scope:type_name -> gw.v1alpha1.WafScope
+	4,  // 16: gw.v1alpha1.RouteRef.kind:type_name -> gw.v1alpha1.RouteKind
+	20, // 17: gw.v1alpha1.HttpMatch.path:type_name -> gw.v1alpha1.PathMatch
+	21, // 18: gw.v1alpha1.HttpMatch.headers:type_name -> gw.v1alpha1.HeaderMatch
+	22, // 19: gw.v1alpha1.HttpMatch.query_params:type_name -> gw.v1alpha1.QueryParamMatch
+	5,  // 20: gw.v1alpha1.PathMatch.type:type_name -> gw.v1alpha1.PathMatchType
+	6,  // 21: gw.v1alpha1.HeaderMatch.type:type_name -> gw.v1alpha1.StringMatchType
+	6,  // 22: gw.v1alpha1.QueryParamMatch.type:type_name -> gw.v1alpha1.StringMatchType
+	24, // 23: gw.v1alpha1.HttpFilter.request_header_modifier:type_name -> gw.v1alpha1.HeaderModifier
+	24, // 24: gw.v1alpha1.HttpFilter.response_header_modifier:type_name -> gw.v1alpha1.HeaderModifier
+	26, // 25: gw.v1alpha1.HttpFilter.request_redirect:type_name -> gw.v1alpha1.RequestRedirect
+	27, // 26: gw.v1alpha1.HttpFilter.url_rewrite:type_name -> gw.v1alpha1.UrlRewrite
+	29, // 27: gw.v1alpha1.HttpFilter.request_mirror:type_name -> gw.v1alpha1.RequestMirror
+	30, // 28: gw.v1alpha1.HttpFilter.cors:type_name -> gw.v1alpha1.CorsPolicy
+	31, // 29: gw.v1alpha1.HttpFilter.external_auth:type_name -> gw.v1alpha1.ExternalAuth
+	25, // 30: gw.v1alpha1.HeaderModifier.set:type_name -> gw.v1alpha1.Header
+	25, // 31: gw.v1alpha1.HeaderModifier.add:type_name -> gw.v1alpha1.Header
+	28, // 32: gw.v1alpha1.RequestRedirect.path:type_name -> gw.v1alpha1.PathRewrite
+	28, // 33: gw.v1alpha1.UrlRewrite.path:type_name -> gw.v1alpha1.PathRewrite
+	7,  // 34: gw.v1alpha1.ExternalAuth.protocol:type_name -> gw.v1alpha1.ExternalAuthProtocol
+	23, // 35: gw.v1alpha1.WeightedBackend.filters:type_name -> gw.v1alpha1.HttpFilter
+	44, // 36: gw.v1alpha1.Timeouts.request:type_name -> google.protobuf.Duration
+	44, // 37: gw.v1alpha1.Timeouts.backend_request:type_name -> google.protobuf.Duration
+	44, // 38: gw.v1alpha1.Retry.backoff:type_name -> google.protobuf.Duration
+	8,  // 39: gw.v1alpha1.SessionPersistence.type:type_name -> gw.v1alpha1.SessionPersistenceType
+	44, // 40: gw.v1alpha1.SessionPersistence.absolute_timeout:type_name -> google.protobuf.Duration
+	9,  // 41: gw.v1alpha1.TlsRouteTable.mode:type_name -> gw.v1alpha1.TlsMode
+	18, // 42: gw.v1alpha1.TlsRouteTable.source:type_name -> gw.v1alpha1.RouteRef
+	32, // 43: gw.v1alpha1.TlsRouteTable.backends:type_name -> gw.v1alpha1.WeightedBackend
+	0,  // 44: gw.v1alpha1.L4RouteTable.protocol:type_name -> gw.v1alpha1.Protocol
+	18, // 45: gw.v1alpha1.L4RouteTable.source:type_name -> gw.v1alpha1.RouteRef
+	32, // 46: gw.v1alpha1.L4RouteTable.backends:type_name -> gw.v1alpha1.WeightedBackend
+	10, // 47: gw.v1alpha1.Backend.app_protocol:type_name -> gw.v1alpha1.AppProtocol
+	11, // 48: gw.v1alpha1.Backend.load_balancing:type_name -> gw.v1alpha1.LoadBalancing
+	39, // 49: gw.v1alpha1.Backend.tls:type_name -> gw.v1alpha1.BackendTls
+	40, // 50: gw.v1alpha1.BackendTls.subject_alt_names:type_name -> gw.v1alpha1.SubjectAltName
+	42, // 51: gw.v1alpha1.EndpointSet.endpoints:type_name -> gw.v1alpha1.Endpoint
+	52, // [52:52] is the sub-list for method output_type
+	52, // [52:52] is the sub-list for method input_type
+	52, // [52:52] is the sub-list for extension type_name
+	52, // [52:52] is the sub-list for extension extendee
+	0,  // [0:52] is the sub-list for field type_name
 }
 
 func init() { file_gw_v1alpha1_resources_proto_init() }
@@ -3469,7 +3546,7 @@ func file_gw_v1alpha1_resources_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_gw_v1alpha1_resources_proto_rawDesc), len(file_gw_v1alpha1_resources_proto_rawDesc)),
-			NumEnums:      11,
+			NumEnums:      12,
 			NumMessages:   32,
 			NumExtensions: 0,
 			NumServices:   0,

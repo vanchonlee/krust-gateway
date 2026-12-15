@@ -52,9 +52,16 @@ check "exclusion: other arguments still checked" 403 \
 check "DetectionOnly passes" 200 "$(code waf.example.com "localhost:8080/watch?$sqli")"
 check "Disabled on a route passes" 200 "$(code legacy.example.com "localhost:8080/?$sqli")"
 head -c 70000 /dev/zero | tr '\0' a | sed 's/^/q=/' >"$tmp/large"
-check "a body over 64 KiB is forwarded" 200 "$(code waf.example.com --data-binary @"$tmp/large" localhost:8080/api)"
-check "a body of unknown length is forwarded" 200 \
+check "Enforce answers a body over 64 KiB 413" 413 "$(code waf.example.com --data-binary @"$tmp/large" localhost:8080/api)"
+check "bodyLimitAction Pass forwards it" 200 "$(code waf.example.com --data-binary @"$tmp/large" localhost:8080/search)"
+check "a chunked body is inspected" 403 \
+  "$(code waf.example.com -H 'transfer-encoding: chunked' -d "${sqli//%20/+}" localhost:8080/api)"
+check "a clean chunked body is forwarded" 200 \
   "$(code waf.example.com -H 'transfer-encoding: chunked' -d 'q=books' localhost:8080/api)"
+check "a chunked body over 64 KiB is answered 413" 413 \
+  "$(code waf.example.com -H 'transfer-encoding: chunked' --data-binary @"$tmp/large" localhost:8080/api)"
+check "DetectionOnly forwards a chunked body unread" 200 \
+  "$(code waf.example.com -H 'transfer-encoding: chunked' --data-binary @"$tmp/large" localhost:8080/watch)"
 sleep 0.5
 check "DetectionOnly logs what it would deny" 1 "$(grep -c 'waf would deny GET /watch' "$tmp/proxy.log" || true)"
 check "four profiles compiled" 4 "$(grep -c 'waf profile .* rules, paranoia level' "$tmp/proxy.log" || true)"
@@ -67,11 +74,12 @@ metric() { # series as rendered; its value, or none
   curl -s localhost:19092/metrics | grep -F "$1 " | awk '{print $2}' | grep . || echo none
 }
 app='port="8080",route="web/app"'
-check "metrics: denied" 4 "$(metric "gw_waf_requests_total{$app,result=\"denied\"}")"
+check "metrics: denied" 5 "$(metric "gw_waf_requests_total{$app,result=\"denied\"}")"
+check "metrics: too large" 2 "$(metric "gw_waf_requests_total{$app,result=\"too_large\"}")"
 check "metrics: detected" 1 "$(metric "gw_waf_requests_total{$app,result=\"detected\"}")"
-check "metrics: 949110 matched every denied request" 4 \
+check "metrics: 949110 matched every denied request" 5 \
   "$(metric 'gw_waf_rule_matches_total{rule="949110",result="denied"}')"
-check "metrics: a denied request has its route" 4 \
+check "metrics: a denied request has its route" 5 \
   "$(metric "gw_http_requests_total{$app,backend=\"\",code=\"403\"}")"
 check "metrics: body too large" 1 "$(metric "gw_waf_bodies_not_inspected_total{$app,reason=\"too_large\"}")"
 check "metrics: body of unknown length" 1 \

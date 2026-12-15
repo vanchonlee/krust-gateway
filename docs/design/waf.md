@@ -110,6 +110,8 @@ Fields of the spec proper:
 | `mode` | `Enforce` (deny what the rules deny), `DetectionOnly` (log only) or `Disabled` (not `Off`, which YAML reads as `false`). |
 | `paranoiaLevel` | CRS paranoia level, 1 to 4 (default 1). |
 | `technologies` | What the backend runs, from the list in [Technologies](#technologies). Rules for a technology not listed are left out; all other rules run. Unset: every rule runs. |
+| `scope` | `All` (default) or `RCE`: only the rules against remote code execution (932, 933, 934, 944), 920420 (content type) and 930100/930110 (path traversal), with text/plain bodies allowed and 932270 not looking at Akamai's `_abck` cookie. See [Against ModSecurity on real traffic](#against-modsecurity-on-real-traffic-to-fix). |
+| `bodyLimitAction` | `Reject` (default, 413) or `Pass` (forward uninspected): what Enforce does with a body that says it is over 64 KiB. |
 | `exclusions` | Rules left out, by ID or tag, for the whole request or one target (`ARGS:name`, `REQUEST_HEADERS:name`, `REQUEST_COOKIES:name`): the CRS way to handle a known false positive, without writing rules. |
 
 Following GEP-713:
@@ -236,10 +238,20 @@ IDs (`waf would deny`).
   from the buffer; the backend gets nothing of a request that is denied.
   Pingora can forward a read body up to 64 KiB; a larger limit needs a
   buffer of our own.
-- A body over the limit, or of unknown length: its first `bodyLimit`
-  bytes are inspected and the rest is forwarded uninspected, unless
-  `GatewayParameters.spec.waf.oversizedBody` is `Deny` (413). This is the
-  default of the WAFs in front of an application: AWS WAF inspects the
+- A body of unknown length (chunked, or HTTP/2 without
+  `content-length`) is read and inspected like any other; one over the
+  limit is answered 413, as Pingora cannot forward a body it has partly
+  read. Until December 2026 such a body was forwarded uninspected: the
+  cross-check against recent RCE payloads found that sending any body
+  chunked passed every body rule. DetectionOnly still forwards it unread,
+  and so does a gRPC request (a stream need not end before the backend
+  answers; CRS does not parse protobuf).
+- A body that says it is over the limit: in Enforce it is answered 413
+  unless the WAFPolicy sets `bodyLimitAction: Pass`, which forwards it
+  uninspected; DetectionOnly forwards it. Rejecting by default departs from
+  the cloud WAFs below because our limit, 64 KiB, is far under
+  ModSecurity's 12.5 MB: routes that take uploads set `Pass`. What the
+  WAFs in front of an application do by default: AWS WAF inspects the
   first 8 or 16 KB and continues (`OversizeHandling: CONTINUE`), Cloud
   Armor the first 8 to 64 KB, Azure WAF the first 128 KB (the inspection
   limit, set apart from size enforcement), Cloudflare 128 KB on Enterprise
@@ -247,15 +259,13 @@ IDs (`waf would deny`).
   recommended configurations deny instead (`SecRequestBodyLimitAction
   Reject`), but at 12.5 MB, which ordinary requests do not reach; Coraza's
   recommended file warns that inspecting only part is a way around the
-  rules. Since a long
-  enough body passes uninspected by default, `oversizedBody: Deny` exists
-  for routes that never take large bodies.
+  rules.
 - Inspecting the first part of a longer body means holding its first chunks
   in the body filter and forwarding them once the rules have run, rather
   than Pingora's 64 KiB retry buffer, which the experiment uses and which
   only works for a body that fits in it whole.
 - Responses are not inspected.
-- Metrics: requests by route and result (allowed, denied, detected,
+- Metrics: requests by route and result (allowed, denied, too_large, detected,
   unavailable), matches by rule ID, bodies forwarded uninspected by
   reason, and the time spent in the rules; the matched rule IDs in the
   access log ([docs/metrics.md](../metrics.md#web-application-firewall)).
@@ -330,6 +340,98 @@ minutes with a debug build. The 83 that fail are listed with their reason in
 | 1 | The test expects a 400 for raw spaces in the request line, which the parser accepts escaped. |
 | 4 | 922130 (a special character in a multipart part header) not matched; not yet understood. |
 
+### Against ModSecurity on real traffic (to fix)
+
+The proxy and ModSecurity v3 (`owasp/modsecurity-crs` nginx image, with
+this repository's CRS 4.25.0 rules mounted in place of its own), both
+blocking, at paranoia levels 1 and 2, on the openappsec WAF comparison
+data sets (`downloads.openappsec.io/waf-comparison-project`):
+
+- Legitimate, 4,000 requests sampled from 16 E-Commerce sites: the same
+  verdict on every request at both levels. False positives (39% at PL1,
+  72% at PL2 on this sample) are the Core Rule Set's, not the engine's:
+  browser cookies (Akamai `_abck` with 932270, consent and analytics
+  cookies with 942200/942340/942370 at PL2) and `text/plain` beacons
+  (920420).
+- Malicious, all 73,924 requests (the data set has no `Host`; one must be
+  added, as the openappsec runner's HTTP client does): blocked at PL1 89.1%
+  by the proxy, 91.0% by ModSecurity; at PL2 92.5% and 94.1%. XSS,
+  command injection, SQLi, log4shell, shellshock and XXE: the same. Path
+  traversal: 72.3% against 77.3% at PL1, 80.7% against 84.9% at PL2.
+
+To fix:
+
+1. **Overlong and invalid UTF-8: fixed.** Every traversal request
+   ModSecurity blocked and the proxy passed (1,407 at PL1) encoded `.`,
+   `/` or `\` as overlong or invalid UTF-8 (`..%c0%af`, `%e0%80%af`,
+   `%c0.`) or full-width (`%uff0e`). Two causes, both fixed:
+   - Ours: the proxy did not load ModSecurity's `unicode.mapping`, so
+     `t:urlDecodeUni` did not map `%uff0e` to `.`. `build/fetch-crs.sh`
+     now ships it and the proxy loads it with `SecUnicodeMapFile ... 20127`.
+   - The engine's: `t:utf8toUnicode` wrote the stand-in of an invalid byte
+     as `%uf7c0` instead of decoding the bytes as v3 does, and
+     `@detectSQLi`/`@detectXSS` gave libinjection the stand-ins' UTF-8
+     (`1%A0and%A01%3D1%A0--` passed once the first was fixed). Patched on
+     branch `krust/overlong-utf8` of zentinel-modsec (from v0.19.0), used
+     through `[patch.crates-io]` in `proxy/Cargo.toml`, to send upstream.
+     Upstream's own CRS corpus test passes unchanged (5,063).
+   After both, the proxy and ModSecurity give the same verdict on all
+   73,924 malicious and 4,000 legitimate requests at PL1 and PL2 (91.0%
+   and 94.1% of the malicious blocked by both), and the CRS regression
+   tests fail the same 83. Still to do: the patch upstream, a published
+   fork for the image build (a path dependency does not build in
+   `build/proxy.Dockerfile`), and these payloads in our tests.
+2. **The body behind 920420: fixed.** The engine parsed a body of any
+   other content type (`text/plain` beacons, binary) as a form, so the
+   ARGS rules saw what ModSecurity never shows them; hidden while 920420
+   denies such requests, it showed with an RCE-only profile (36 of 4,000
+   legitimate requests denied by the proxy, passed by ModSecurity). Fixed
+   on the same zentinel-modsec branch: only form, multipart, JSON and XML
+   bodies are parsed into ARGS, as in v3.
+   An RCE-only profile, for a first release: exclude the tags
+   `attack-protocol`, `attack-multipart-header`, `attack-deprecated-header`,
+   `attack-lfi`, `attack-rfi`, `attack-xss`, `attack-sqli`,
+   `attack-fixation`, `attack-reputation-scanner`, `attack-generic`, which
+   keeps every rule of 932, 933, 934 and 944 (93). At PL1, with
+   `{ruleIDs: [932270], target: REQUEST_COOKIES:_abck}`: command injection
+   96.1% blocked, log4shell 100%, shellshock 95.8%; 2.5% of the 4,000
+   legitimate requests denied (16.8% without the `_abck` exclusion: 573 of
+   671 denials were 932270 on Akamai's cookie). Same verdicts as
+   ModSecurity on every request. This is `scope: RCE`, with 920420 and
+   930100/930110 kept (item 5).
+3. **Default exclusions for third-party cookies.** Narrow (rule ID and
+   cookie name) and on by default, with a way to turn them off; measure
+   the false positive rate again with them.
+4. **Inspection time.** Real requests carry about 10 KB of cookies: a rough
+   reading gave 3 to 4 ms of CPU per request through the rules at PL1,
+   against about 0.1 ms in the benchmark. Measure it with
+   `gw_waf_inspection_duration_seconds` before it goes in the sizing docs.
+5. **A chunked body was not inspected: fixed.** Payloads for well-known
+   RCEs (Log4Shell, Spring4Shell, Spring Cloud Function, Text4Shell,
+   Confluence and Struts OGNL, PHP-CGI CVE-2024-4577, PHPUnit
+   `eval-stdin.php`, ThinkPHP, PHP webshell upload, Java serialized
+   objects, a NemesIIS-like path) were sent through the proxy and
+   ModSecurity (`/root/waf-crosscheck/bin/rce-cves.sh` on the test
+   machine). Verdicts matched, except for a webshell upload that curl sent
+   chunked: the proxy forwarded every body without `Content-Length`
+   uninspected. Now inspected (above). Still missed by the full profile at
+   PL1, by both engines: ThinkPHP `invokefunction` (PL2 catches it), a
+   base64 Java serialized object (`rO0AB…`) in an argument, and VB.NET
+   code in the path (NemesIIS, CVE-2026-142748); the NemesIIS path with
+   `/.../` segments is caught only by 930100/930110, which the RCE-only
+   profile leaves out, as it does 920420, which catches the PHPUnit and
+   Java serialized bodies. `scope: RCE` keeps them: 920420 with
+   `text/plain` allowed (browser beacons are 638 of the 671 legitimate
+   requests 920420 denies), and 930100/930110, which denied none.
+   Measured with them, at PL1: 3.3% of the 4,000 legitimate requests
+   denied (2.5% without them), the same as ModSecurity request for
+   request; command injection 96.1%, Log4Shell 100%, and 61.7% of the
+   traversal requests as a side effect. On 350 traversal requests the
+   proxy denies (930110) and ModSecurity, with the same rules, does not:
+   `.%00./` and `..%c0/` payloads in an argument, which the full profile
+   denies on both through other rules. Likely v3 cutting the value at the
+   NUL; not yet confirmed.
+
 ## Steps
 
 1. `GatewayParameters.spec.waf`, `WAFPolicy` with `targetRefs` and `mode`,
@@ -337,8 +439,8 @@ minutes with a debug build. The 83 that fail are listed with their reason in
    Done on branch `waf-experiment`.
 2. `paranoiaLevel`, `technologies`, `exclusions`; profile limit; metrics
    and the access log (done).
-3. Inspecting the first part of a longer body, `bodyLimit` over 64 KiB,
-   `oversizedBody`.
+3. Inspecting the first part of a longer body and a `bodyLimit` over
+   64 KiB (a buffer of our own); `bodyLimitAction` (Reject, Pass) is done.
 4. `mergeType: PatchDefaults`; Atomic overrides for the platform.
 
 ## Not now: a policy on a Service

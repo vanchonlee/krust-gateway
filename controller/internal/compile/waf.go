@@ -264,6 +264,11 @@ func wafProfile(s *paramsv1.WAFPolicySpec) *gwv1alpha1.WafProfile {
 	p := &gwv1alpha1.WafProfile{
 		DetectionOnly: s.Mode == paramsv1.WAFModeDetectionOnly,
 		ParanoiaLevel: uint32(min(max(s.ParanoiaLevel, 1), 4)),
+		PassLargeBodies: s.Mode == paramsv1.WAFModeDetectionOnly ||
+			s.BodyLimitAction == paramsv1.WAFBodyLimitPass,
+	}
+	if s.Scope == paramsv1.WAFScopeRCE {
+		p.Scope = gwv1alpha1.WafScope_WAF_SCOPE_RCE
 	}
 	if s.Technologies != nil {
 		for _, t := range wafTechnologies {

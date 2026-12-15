@@ -8,8 +8,12 @@ COPY proxy proxy
 # Crates come from proxy/vendor (`cargo vendor` on the host, done by
 # test/conformance/run.sh), so the build needs no network: networks that
 # intercept TLS break cargo inside containers.
+# The git source is proxy/Cargo.toml's [patch.crates-io]; keep the two equal.
 RUN mkdir -p proxy/.cargo && printf '%s\n' \
       '[source.crates-io]' 'replace-with = "vendored-sources"' \
+      '[source."git+https://github.com/vanchonlee/zentinel-modsec?rev=1c1b23f8a6149f62d9fdf63914bf6048d62666d6"]' \
+      'git = "https://github.com/vanchonlee/zentinel-modsec"' 'rev = "1c1b23f8a6149f62d9fdf63914bf6048d62666d6"' \
+      'replace-with = "vendored-sources"' \
       '[source.vendored-sources]' 'directory = "vendor"' > proxy/.cargo/config.toml
 # One build cache per platform: amd64 and arm64 builds must not share one.
 ARG TARGETPLATFORM

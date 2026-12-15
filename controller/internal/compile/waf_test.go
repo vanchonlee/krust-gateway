@@ -230,6 +230,35 @@ func TestWAFProfile(t *testing.T) {
 	}
 }
 
+func TestWAFBodyLimitAction(t *testing.T) {
+	for _, c := range []struct {
+		mode   paramsv1.WAFMode
+		action paramsv1.WAFBodyLimitAction
+		pass   bool
+	}{
+		{paramsv1.WAFModeEnforce, "", false},
+		{paramsv1.WAFModeEnforce, paramsv1.WAFBodyLimitReject, false},
+		{paramsv1.WAFModeEnforce, paramsv1.WAFBodyLimitPass, true},
+		// DetectionOnly denies nothing, a body too long to inspect neither.
+		{paramsv1.WAFModeDetectionOnly, "", true},
+		{paramsv1.WAFModeDetectionOnly, paramsv1.WAFBodyLimitReject, true},
+	} {
+		p := wafProfile(&paramsv1.WAFPolicySpec{Mode: c.mode, ParanoiaLevel: 1, BodyLimitAction: c.action})
+		if p.PassLargeBodies != c.pass {
+			t.Errorf("%s %q: pass large bodies %v", c.mode, c.action, p.PassLargeBodies)
+		}
+	}
+	rce := wafProfile(&paramsv1.WAFPolicySpec{Mode: paramsv1.WAFModeEnforce, ParanoiaLevel: 1, Scope: paramsv1.WAFScopeRCE})
+	if rce.Scope != gwv1alpha1.WafScope_WAF_SCOPE_RCE {
+		t.Errorf("scope %v", rce.Scope)
+	}
+	reject := wafProfile(&paramsv1.WAFPolicySpec{Mode: paramsv1.WAFModeEnforce, ParanoiaLevel: 1})
+	pass := wafProfile(&paramsv1.WAFPolicySpec{Mode: paramsv1.WAFModeEnforce, ParanoiaLevel: 1, BodyLimitAction: paramsv1.WAFBodyLimitPass})
+	if reject.Name == pass.Name {
+		t.Error("profiles that differ in the body limit action have the same name")
+	}
+}
+
 func TestWAFGRPCRouteRules(t *testing.T) {
 	named := grpcRule()
 	named.Name = ptr(gwv1.SectionName("echo"))

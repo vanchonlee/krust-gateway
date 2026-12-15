@@ -60,6 +60,18 @@ spec:
           spec:
             description: WAFPolicySpec is which rules run, and what a match does.
             properties:
+              bodyLimitAction:
+                description: |-
+                  BodyLimitAction is what Enforce does with a request body longer than
+                  the proxy inspects (64 KiB): Reject answers 413, Pass forwards the
+                  body uninspected (its headers and query string are still inspected).
+                  A body of unknown length (chunked) is inspected; one that turns out
+                  longer is answered 413 either way, as the proxy cannot forward a body
+                  it has partly read. DetectionOnly always passes. Default Reject.
+                enum:
+                - Reject
+                - Pass
+                type: string
               exclusions:
                 description: |-
                   Exclusions leave rules out, by ID or tag, for the whole request or
@@ -123,6 +135,20 @@ spec:
                 maximum: 4
                 minimum: 1
                 type: integer
+              scope:
+                default: All
+                description: |-
+                  Scope is which attacks the rules look for. All runs every rule of the
+                  paranoia level. RCE runs the rules against remote code execution
+                  (command, PHP, Java and generic code injection, Log4Shell), the
+                  content type check and the path traversal rules that stop the same
+                  exploits, and allows text/plain bodies (browser beacons); it does not
+                  look for SQL injection, XSS or file inclusion, and denies far fewer
+                  clean requests. Default All.
+                enum:
+                - All
+                - RCE
+                type: string
               targetRefs:
                 description: |-
                   TargetRefs are the objects the policy applies to: Gateways (a

@@ -7,10 +7,14 @@ set -euo pipefail
 VERSION=4.25.0
 SHA256=409a0da1f4daed0719150fcee5173c351e08ffa33b5b2f8936f30968b3ad4ff0
 URL="https://github.com/coreruleset/coreruleset/releases/download/v${VERSION}/coreruleset-${VERSION}-minimal.tar.gz"
+# ModSecurity's code page map, which its modsecurity.conf loads with
+# SecUnicodeMapFile: without it urlDecodeUni does not map %uff0e to ".".
+UNICODE_MAP_URL=https://raw.githubusercontent.com/owasp-modsecurity/ModSecurity/v3.0.17/unicode.mapping
+UNICODE_MAP_SHA256=5e4500ef82e45c49d8edd9513648939710d6c8cc2d5997513b32866dc5d9be23
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 dest="$root/build/crs"
-if [[ -f "$dest/VERSION" && "$(cat "$dest/VERSION")" == "$VERSION" ]]; then
+if [[ -f "$dest/VERSION" && "$(cat "$dest/VERSION")" == "$VERSION" && -f "$dest/unicode.mapping" ]]; then
   exit 0
 fi
 
@@ -25,6 +29,8 @@ mkdir -p "$tmp/out"
 cp -r "$src/rules" "$src/LICENSE" "$tmp/out/"
 # The proxy includes crs-setup.conf; the example's defaults are CRS's own.
 cp "$src/crs-setup.conf.example" "$tmp/out/crs-setup.conf"
+curl -fsSL --retry 3 -o "$tmp/out/unicode.mapping" "$UNICODE_MAP_URL"
+echo "$UNICODE_MAP_SHA256  $tmp/out/unicode.mapping" | sha256sum -c --quiet -
 echo "$VERSION" > "$tmp/out/VERSION"
 rm -rf "$dest"
 mv "$tmp/out" "$dest"
