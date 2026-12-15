@@ -411,8 +411,7 @@ To fix:
    Confluence and Struts OGNL, PHP-CGI CVE-2024-4577, PHPUnit
    `eval-stdin.php`, ThinkPHP, PHP webshell upload, Java serialized
    objects, a NemesIIS-like path) were sent through the proxy and
-   ModSecurity (`/root/waf-crosscheck/bin/rce-cves.sh` on the test
-   machine). Verdicts matched, except for a webshell upload that curl sent
+   ModSecurity, one curl request each. Verdicts matched, except for a webshell upload that curl sent
    chunked: the proxy forwarded every body without `Content-Length`
    uninspected. Now inspected (above). Still missed by the full profile at
    PL1, by both engines: ThinkPHP `invokefunction` (PL2 catches it), a
