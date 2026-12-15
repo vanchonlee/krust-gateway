@@ -64,6 +64,15 @@ The project is pre-1.0: fixes go to the latest release only.
 
 ## Scope notes
 
+- The WAF (experimental) inspects a request body of at most 64 KiB, with
+  or without `Content-Length`. In Enforce a longer one is answered 413,
+  unless the WAFPolicy sets `bodyLimitAction: Pass`, which forwards a body
+  that says it is longer uninspected, as cloud WAFs do past their limits.
+  DetectionOnly forwards bodies over 64 KiB, and chunked ones, unread. And whoever may
+  write a WAFPolicy in a route's namespace can set `mode: Disabled` for
+  that route: under GEP-713 Atomic defaults the most specific policy wins.
+  Limit who may write WAFPolicies with RBAC.
+
 - The proxy's metrics port (9091) needs no authentication and shows route
   and backend names. Limit who can reach it with a NetworkPolicy if that
   matters in your cluster.

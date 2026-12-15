@@ -1,0 +1,107 @@
+# Core Rule Set regression tests (v4.25.0) that fail through the proxy,
+# with the reason. test/waf/crs-regression.sh fails on any other failure,
+# and on a test listed here that passes. Format: test ID, then the reason.
+
+# ModSecurity v3 fails these the same way: the Core Rule Set's own
+# overrides for ModSecurity v3 with nginx (tests/regression/
+# nginx-overrides.yaml, and coraza-overrides.yaml or the httpd overrides
+# for 920100-5 and 920290-1) list them. The engine follows ModSecurity v3.
+920100-4   engine: as ModSecurity v3 (nginx overrides)
+920100-5   engine: as ModSecurity v3 and Coraza (overrides)
+920100-8   engine: as ModSecurity v3 (nginx overrides)
+920100-16  engine: as ModSecurity v3 (nginx overrides)
+920290-1   engine: as ModSecurity v3 and Coraza (overrides)
+920360-1   engine: as ModSecurity v3 (nginx overrides)
+920380-1   engine: as ModSecurity v3 (nginx overrides)
+920430-8   engine: as ModSecurity v3 (nginx overrides)
+920610-2   engine: as ModSecurity v3 (nginx overrides)
+920620-1   engine: as ModSecurity v3 (nginx overrides)
+933110-3   engine: as ModSecurity v3 (nginx overrides)
+933110-13  engine: as ModSecurity v3 (nginx overrides)
+933110-14  engine: as ModSecurity v3 (nginx overrides)
+933220-2   engine: as ModSecurity v3 (nginx overrides)
+944100-11  engine: as ModSecurity v3 (nginx overrides)
+944100-12  engine: as ModSecurity v3 (nginx overrides)
+944100-15  engine: as ModSecurity v3 (nginx overrides)
+944100-16  engine: as ModSecurity v3 (nginx overrides)
+944110-11  engine: as ModSecurity v3 (nginx overrides)
+944110-12  engine: as ModSecurity v3 (nginx overrides)
+944110-15  engine: as ModSecurity v3 (nginx overrides)
+944110-16  engine: as ModSecurity v3 (nginx overrides)
+944120-6   engine: as ModSecurity v3 (nginx overrides)
+944120-7   engine: as ModSecurity v3 (nginx overrides)
+944120-23  engine: as ModSecurity v3 (nginx overrides)
+944120-24  engine: as ModSecurity v3 (nginx overrides)
+944120-40  engine: as ModSecurity v3 (nginx overrides)
+944120-41  engine: as ModSecurity v3 (nginx overrides)
+944120-57  engine: as ModSecurity v3 (nginx overrides)
+944120-58  engine: as ModSecurity v3 (nginx overrides)
+944120-74  engine: as ModSecurity v3 (nginx overrides)
+944120-75  engine: as ModSecurity v3 (nginx overrides)
+944120-91  engine: as ModSecurity v3 (nginx overrides)
+944120-92  engine: as ModSecurity v3 (nginx overrides)
+944120-108 engine: as ModSecurity v3 (nginx overrides)
+944120-109 engine: as ModSecurity v3 (nginx overrides)
+944120-125 engine: as ModSecurity v3 (nginx overrides)
+944120-126 engine: as ModSecurity v3 (nginx overrides)
+944140-3   engine: as ModSecurity v3 (nginx overrides)
+944140-8   engine: as ModSecurity v3 (nginx overrides)
+944210-6   engine: as ModSecurity v3 (nginx overrides)
+944210-7   engine: as ModSecurity v3 (nginx overrides)
+944210-23  engine: as ModSecurity v3 (nginx overrides)
+944210-24  engine: as ModSecurity v3 (nginx overrides)
+944210-40  engine: as ModSecurity v3 (nginx overrides)
+944210-41  engine: as ModSecurity v3 (nginx overrides)
+
+# Answered 400 by the HTTP parser before the WAF runs: the request line
+# holds a raw space, <, > or " (not allowed in a request target, RFC 9112
+# section 3.2 and RFC 3986), or no HTTP version. Nothing reaches the
+# backend; the request is not inspected either.
+920430-5   400 before the WAF: request line without a version
+921120-1   400 before the WAF: raw character in the request line
+921120-2   400 before the WAF: raw character in the request line
+921210-1   400 before the WAF: raw character in the request line
+930120-9   400 before the WAF: raw character in the request line
+932236-21  400 before the WAF: raw character in the request line
+932240-9   400 before the WAF: raw character in the request line
+932240-14  400 before the WAF: raw character in the request line
+932240-15  400 before the WAF: raw character in the request line
+932250-5   400 before the WAF: raw character in the request line
+932260-28  400 before the WAF: raw character in the request line
+932371-1   400 before the WAF: raw character in the request line
+934100-13  400 before the WAF: raw character in the request line
+934100-14  400 before the WAF: raw character in the request line
+934100-23  400 before the WAF: raw character in the request line
+934101-4   400 before the WAF: raw character in the request line
+934130-7   400 before the WAF: raw character in the request line
+934160-7   400 before the WAF: raw character in the request line
+934160-22  400 before the WAF: raw character in the request line
+941100-1   400 before the WAF: raw character in the request line
+941110-2   400 before the WAF: raw character in the request line
+941160-1   400 before the WAF: raw character in the request line
+941240-2   400 before the WAF: raw character in the request line
+942130-9   400 before the WAF: raw character in the request line
+942500-1   400 before the WAF: raw character in the request line
+942500-2   400 before the WAF: raw character in the request line
+943100-1   400 before the WAF: raw character in the request line
+949110-1   400 before the WAF: raw character in the request line
+949110-5   400 before the WAF: raw character in the request line
+
+# Answered by the proxy before the WAF, as configured.
+931131-1   307 before the WAF: a path with %2F is redirected (escapedSlashesAction)
+920280-1   404 before the WAF: no Host header, so no route
+
+# Not inspected: the body is larger than the 64 KiB the WAF reads.
+920410-1   body over 64 KiB (docs/design/waf.md)
+
+# The test expects the server to reject a request line with raw spaces
+# (400). The HTTP parser percent-encodes them and accepts the request,
+# which the WAF then inspects; in DetectionOnly it reaches the backend.
+920100-15  status-only test: expects 400, the parser accepts the request
+
+# Multipart with a special character in a part header: the engine logs
+# no 922130. Being looked into.
+922130-1   multipart: 922130 not matched, under investigation
+922130-2   multipart: 922130 not matched, under investigation
+922130-4   multipart: 922130 not matched, under investigation
+922130-7   multipart: 922130 not matched, under investigation

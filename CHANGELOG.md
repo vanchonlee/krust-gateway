@@ -8,6 +8,15 @@ break the contract or flags.
 
 Security:
 
+- **The WAF did not inspect a body without `Content-Length`.** A chunked
+  request body went to the backend uninspected, so any attack in a body
+  passed the rules by being sent chunked. Such a body is now read and
+  inspected up to 64 KiB, and a longer one is answered 413 (Pingora cannot
+  forward a body it has partly read). In Enforce a body that says it is
+  longer than 64 KiB is answered 413 as well, unless the new WAFPolicy
+  field `bodyLimitAction: Pass` asks for it to be forwarded uninspected.
+  DetectionOnly forwards both unread, as before. A gRPC body is inspected
+  only when it says its length and fits.
 - **A `Host` that is not a name could be routed by one hostname and served
   as another.** Routing took the name up to the last colon and compared
   its end with a wildcard hostname, whatever else the value held. A
@@ -26,6 +35,44 @@ Security:
   `Host` fields, userinfo, and a `Host` that differs from the
   `:authority` or the URL of the request were refused already, by
   Pingora; `make e2e-local` now checks that they stay so.
+
+Added (experimental):
+
+- **`WAFPolicy.spec.scope: RCE`**: only the rules against remote code
+  execution (command, PHP, Java and generic code injection, Log4Shell),
+  with the content type and path traversal rules that stop the same
+  exploits. On the openappsec data at paranoia level 1 it blocks 96% of
+  command injections and all Log4Shell payloads, and denies about 3% of
+  clean e-commerce requests, against 39% for every rule. It does not look
+  for SQL injection or XSS.
+- **`WAFPolicy.spec.bodyLimitAction`** (`Reject`, `Pass`): what Enforce
+  does with a body over 64 KiB.
+- **A web application firewall**: the OWASP Core Rule Set 4.25.0, run in
+  the proxy by zentinel-modsec, before the request is forwarded.
+  `GatewayParameters.spec.waf` turns it on for a Gateway; a `WAFPolicy`
+  (`gateway.krust.io`) on a Gateway, one of its listeners, an HTTPRoute or
+  GRPCRoute, or one of their rules chooses the mode (`Enforce`,
+  `DetectionOnly`, `Disabled`), the paranoia level, the technologies of the
+  backend (rules for the others are left out) and exclusions. The most
+  specific policy applies whole (GEP-713 Atomic defaults); status is in
+  `status.ancestors`. The request line, headers and a body of at most
+  64 KiB are inspected (see Security above for a longer one). At most 8
+  different settings per Gateway. The proxy image is built with the `waf`
+  feature and ships the rule set; a proxy without it answers 503 to rules
+  with a policy. See [docs/design/waf.md](docs/design/waf.md).
+  Metrics (`gw_waf_*`: requests allowed, denied, detected or unavailable
+  by route, matches by rule, bodies not inspected, time in the rules) and
+  the access log's `waf` and `waf_rules` show what it does; see
+  [docs/metrics.md](docs/metrics.md#web-application-firewall).
+- The WAF stays apart from the rest of the gateway: a panic in its engine
+  while compiling a profile leaves that profile out (503 for its rules)
+  instead of stopping configuration updates, and one while inspecting a
+  request answers that request 500 (forwarded in DetectionOnly); the
+  default in-flight limit sets aside the memory of compiled profiles. See
+  [docs/design/waf.md](docs/design/waf.md#a-gateway-with-and-without-the-waf).
+- The `route` label of `gw_http_requests_total` and the access log's
+  `route` now name the route of a request the proxy answered after
+  routing it (a WAF denial), not only of one it forwarded.
 
 ## v0.6.1 (2026-12-11)
 

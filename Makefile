@@ -1,7 +1,7 @@
 BIN := $(CURDIR)/bin
 MANIFEST := --manifest-path proxy/Cargo.toml
 
-.PHONY: e2e-local all tools gen check-gen lint test build images
+.PHONY: e2e-local e2e-waf all tools gen check-gen lint test build images crs
 
 all: gen lint test
 
@@ -27,10 +27,16 @@ lint: tools
 	$(BIN)/buf lint
 	go -C controller vet ./...
 	cargo clippy $(MANIFEST) --all-targets -- -D warnings
+	cargo clippy $(MANIFEST) -p gw-proxy --features waf --all-targets -- -D warnings
 
-test:
+test: crs
 	go -C controller test ./...
 	cargo test $(MANIFEST)
+	GW_WAF_CRS_DIR=$(CURDIR)/build/crs cargo test $(MANIFEST) -p gw-proxy --features waf waf::
+
+# The OWASP Core Rule Set the proxy image ships, pinned (build/crs).
+crs:
+	build/fetch-crs.sh
 
 build:
 	go -C controller build -o $(CURDIR)/bin/ ./cmd/...
@@ -39,6 +45,15 @@ build:
 # Controller, proxy and an echo backend on this machine; see test/local.
 e2e-local: build
 	test/local/run.sh
+
+# The WAF through a proxy built with it (test/waf): what it denies and
+# forwards, then the Core Rule Set's regression tests against the list of
+# known failures, then test/local with that proxy and no WAF policy: the
+# waf feature changes nothing for routes without one.
+e2e-waf: build crs
+	test/waf/e2e.sh
+	test/waf/crs-regression.sh
+	PROXY=proxy/target/waf/debug/gw-proxy test/local/run.sh
 
 # Container images for one platform, tagged $(IMAGE_PREFIX)krust-gateway-controller:$(TAG)
 # and $(IMAGE_PREFIX)krust-gateway-proxy:$(TAG). Nothing is pushed; releases
@@ -49,7 +64,7 @@ IMAGE_PREFIX ?=
 TAG ?= dev
 VERSION ?= dev
 ARCH = $(lastword $(subst /, ,$(PLATFORM)))
-images:
+images: crs
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(ARCH) go -C controller build -trimpath \
 	  -ldflags "-s -w -X main.version=$(VERSION)" -o $(BIN)/linux/$(ARCH)/gw-controller ./cmd/gw-controller
 	cd proxy && cargo vendor --locked --versioned-dirs vendor >/dev/null

@@ -39,6 +39,14 @@ impl Bounds for Seconds {
     const BOUNDS: [f64; BUCKETS] = [0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0];
 }
 
+/// Short times, in seconds: the WAF's rules on one request.
+#[derive(Default)]
+pub struct ShortSeconds;
+impl Bounds for ShortSeconds {
+    const BOUNDS: [f64; BUCKETS] =
+        [0.00005, 0.0001, 0.00025, 0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0];
+}
+
 /// How many of something: requests on a connection, streams open at once.
 #[derive(Default)]
 pub struct Count;
@@ -97,6 +105,18 @@ pub struct Metrics {
     pub config_applied_at: Counter,
     /// Access log lines dropped because stdout was not read fast enough.
     pub access_log_dropped: Counter,
+    /// Requests of route rules with a WAF profile, by port, route and
+    /// result: "allowed", "denied", "detected" (DetectionOnly: would have
+    /// been denied), "unavailable" (the profile is not compiled: 503) or
+    /// "error" (the rules engine panicked: 500, forwarded in DetectionOnly).
+    pub waf_requests: Family<Counter>,
+    /// Requests each rule matched, by rule ID and the request's result.
+    pub waf_rule_matches: Family<Counter>,
+    /// Request bodies forwarded uninspected, by port, route and reason
+    /// ("too_large" or "unknown_length").
+    pub waf_bodies_not_inspected: Family<Counter>,
+    /// Time spent running the rules on a request, by port and route.
+    pub waf_duration: Family<Histogram<ShortSeconds>>,
 }
 
 impl Metrics {
@@ -160,6 +180,22 @@ impl Metrics {
             config_updates: Family::new("gw_config_updates_total", "Configuration updates from the controller.", "counter"),
             config_applied_at: Counter::default(),
             access_log_dropped: Counter::default(),
+            waf_requests: Family::new("gw_waf_requests_total", "Requests the WAF inspected, by result.", "counter"),
+            waf_rule_matches: Family::new(
+                "gw_waf_rule_matches_total",
+                "Requests a WAF rule matched, by rule ID and the request's result.",
+                "counter",
+            ),
+            waf_bodies_not_inspected: Family::new(
+                "gw_waf_bodies_not_inspected_total",
+                "Request bodies forwarded without the WAF reading them: too large, or of unknown length.",
+                "counter",
+            ),
+            waf_duration: Family::new(
+                "gw_waf_inspection_duration_seconds",
+                "Time spent running the WAF's rules on a request, not counting waiting for its body.",
+                "histogram",
+            ),
         }
     }
 
@@ -212,6 +248,10 @@ impl Metrics {
         self.connections.render(&mut out);
         self.mirrors.render(&mut out);
         self.config_updates.render(&mut out);
+        self.waf_requests.render(&mut out);
+        self.waf_rule_matches.render(&mut out);
+        self.waf_bodies_not_inspected.render(&mut out);
+        self.waf_duration.render(&mut out);
         let _ = write!(
             out,
             "# HELP gw_access_log_dropped_total Access log lines dropped because stdout was not read fast enough.\n\
@@ -303,7 +343,12 @@ impl<B: Bounds> Histogram<B> {
     }
 }
 
-impl Histogram<Seconds> {
+/// Bounds in seconds.
+pub trait Time: Bounds {}
+impl Time for Seconds {}
+impl Time for ShortSeconds {}
+
+impl<B: Time> Histogram<B> {
     pub fn observe(&self, d: Duration) {
         self.add(d.as_secs_f64(), d.as_micros() as u64);
     }

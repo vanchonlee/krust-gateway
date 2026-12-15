@@ -1140,6 +1140,22 @@ spec:
                   type: object
                 type: array
                 x-kubernetes-list-type: atomic
+              waf:
+                description: |-
+                  WAF lets WAFPolicies apply to the Gateway's routes. Without it, the
+                  proxies run no rules and a WAFPolicy for the Gateway or its routes is
+                  not accepted.
+                properties:
+                  ruleSet:
+                    description: |-
+                      RuleSet is the set of rules WAFPolicies choose from: CoreRuleSet, the
+                      OWASP Core Rule Set version shipped in the proxy image.
+                    enum:
+                    - CoreRuleSet
+                    type: string
+                required:
+                - ruleSet
+                type: object
             type: object
         type: object
     served: true

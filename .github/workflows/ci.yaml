@@ -19,7 +19,7 @@ jobs:
           go-version-file: controller/go.mod
           cache-dependency-path: '**/go.sum'
       # The version of build/proxy.Dockerfile, so new lints land on purpose.
-      - uses: dtolnay/rust-toolchain@1.93
+      - uses: dtolnay/rust-toolchain@1.94
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
@@ -31,6 +31,7 @@ jobs:
       - run: make lint
       - run: make test
       - run: make e2e-local
+      - run: make e2e-waf
       - run: helm lint --strict charts/krust-gateway
 
   # The upstream Gateway API conformance suite on kind (test/conformance).
@@ -51,13 +52,14 @@ jobs:
         with:
           go-version-file: controller/go.mod
           cache-dependency-path: '**/go.sum'
-      - uses: dtolnay/rust-toolchain@1.93
+      - uses: dtolnay/rust-toolchain@1.94
       - uses: azure/setup-helm@v4
       - uses: helm/kind-action@v1
         with:
           install_only: true
       # build/proxy.Dockerfile builds offline from proxy/vendor.
       - run: cd proxy && cargo vendor --locked --versioned-dirs vendor >/dev/null
+      - run: build/fetch-crs.sh
       - uses: docker/setup-buildx-action@v3
       - uses: docker/build-push-action@v6
         with:

@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
 
+	paramsv1 "github.com/vanchonlee/krust-gateway/controller/api/v1alpha1"
 	gwv1alpha1 "github.com/vanchonlee/krust-gateway/controller/gen/gw/v1alpha1"
 )
 
@@ -40,6 +41,10 @@ type Input struct {
 	// those of Gateway client certificate validation.
 	BackendTLSPolicies []*gwv1.BackendTLSPolicy
 	ConfigMaps         map[types.NamespacedName]*corev1.ConfigMap
+	// WAF is whether the Gateway's GatewayParameters have spec.waf, and
+	// WAFPolicies every WAFPolicy that may apply to it.
+	WAF         bool
+	WAFPolicies []*paramsv1.WAFPolicy
 }
 
 // Output is the compiled Gateway: resources for the proxies and status for
@@ -75,6 +80,10 @@ type Output struct {
 	// PolicyStatuses has the conditions, with this Gateway as ancestor, of
 	// every BackendTLSPolicy targeting a Service port its routes use.
 	PolicyStatuses map[types.NamespacedName][]PolicyCondition
+	// WAFPolicyStatuses has the conditions, with this Gateway as ancestor,
+	// of every WAFPolicy that targets it, one of its listeners, or a route
+	// served on it.
+	WAFPolicyStatuses map[types.NamespacedName][]PolicyCondition
 }
 
 type routeKey struct {
@@ -330,7 +339,11 @@ func Compile(in Input) Output {
 	for _, info := range lres.merged {
 		info.status.AttachedRoutes = int32(len(attached[info.index]))
 	}
-	out.HTTPRouteTables = httpTables(served, entries)
+	waf := newWAFPolicies(gw, in.WAF, in.WAFPolicies)
+	out.HTTPRouteTables = httpTables(served, entries, waf.decide)
+	waf.gatewayTargets(gw)
+	waf.routes(out.HTTPRouteTables)
+	out.WAFPolicyStatuses = waf.statuses()
 	out.TLSRouteTables = tlsTables(servedTLS, tlsEntries)
 	out.L4RouteTables = l4Tables(servedL4, l4Entries)
 	clientCert, problem := backendClientCert(gw, grants, in.Secrets)
@@ -374,7 +387,11 @@ func resolvedRefs(problems []refProblem) RouteCondition {
 // from every route on that listener whose effective hostname covers the
 // table's, so less specific route hostnames fall through. Rules are sorted by
 // Gateway API precedence, ranking route hostnames as written on the route.
-func httpTables(served map[int]*listenerInfo, entries []tableEntry) []*gwv1alpha1.HttpRouteTable {
+//
+// decide gives each rule, as served on its table's listener, the rule the
+// proxies get (with its WAF profile).
+func httpTables(served map[int]*listenerInfo, entries []tableEntry,
+	decide func(*listenerInfo, *gwv1alpha1.HttpRule) *gwv1alpha1.HttpRule) []*gwv1alpha1.HttpRouteTable {
 	hosts := map[uint32]map[string]bool{}
 	add := func(port uint32, h string) {
 		if hosts[port] == nil {
@@ -429,7 +446,7 @@ func httpTables(served map[int]*listenerInfo, entries []tableEntry) []*gwv1alpha
 				Hostname: host,
 			}
 			for _, r := range rules {
-				t.Rules = append(t.Rules, r.rule)
+				t.Rules = append(t.Rules, decide(owner, r.rule))
 			}
 			out = append(out, t)
 		}

@@ -75,7 +75,29 @@ type GatewayParametersSpec struct {
 	//
 	// +optional
 	Path *PathSettings `json:"path,omitempty"`
+
+	// WAF lets WAFPolicies apply to the Gateway's routes. Without it, the
+	// proxies run no rules and a WAFPolicy for the Gateway or its routes is
+	// not accepted.
+	//
+	// +optional
+	WAF *WAFSettings `json:"waf,omitempty"`
 }
+
+// WAFSettings are the rules a Gateway's proxies can run.
+type WAFSettings struct {
+	// RuleSet is the set of rules WAFPolicies choose from: CoreRuleSet, the
+	// OWASP Core Rule Set version shipped in the proxy image.
+	RuleSet WAFRuleSet `json:"ruleSet"`
+}
+
+// WAFRuleSet names a set of rules shipped in the proxy image.
+//
+// +kubebuilder:validation:Enum=CoreRuleSet
+type WAFRuleSet string
+
+// WAFRuleSetCoreRuleSet is the OWASP Core Rule Set.
+const WAFRuleSetCoreRuleSet WAFRuleSet = "CoreRuleSet"
 
 // PathSettings is how the proxies normalize request paths. Whatever is
 // set, `.` and `..` segments are resolved and escaped unreserved characters

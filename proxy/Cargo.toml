@@ -34,9 +34,16 @@ regex = "1"
 tokio = { version = "1", features = ["sync", "time", "macros", "rt-multi-thread"] }
 tokio-stream = "0.1"
 tonic = { version = "0.14", features = ["tls-ring"] }
+# Experimental, for the waf feature of gw-proxy: pinned while it is tried.
+zentinel-modsec = "=0.19.0"
 
 # The proxy is one binary and most of a request's time is spent across
 # crate boundaries (pingora, tokio, http), so let the compiler see it whole.
 [profile.release]
 lto = "fat"
 codegen-units = 1
+
+[patch.crates-io]
+# Fixes not yet upstream: utf8ToUnicode, libinjection and body parsing as
+# ModSecurity v3 does them (docs/design/waf.md). Drop when released.
+zentinel-modsec = { git = "https://github.com/vanchonlee/zentinel-modsec", rev = "1c1b23f8a6149f62d9fdf63914bf6048d62666d6" }

@@ -86,6 +86,8 @@ mod stream;
 mod tls;
 mod udp;
 mod upstream_tls;
+#[cfg(feature = "waf")]
+mod waf;
 
 use std::ffi::{c_int, c_long};
 use std::net::SocketAddr;
@@ -177,6 +179,9 @@ fn return_memory() {
 pub struct Snapshot {
     pub routes: Config,
     pub upstream_tls: UpstreamTlsStore,
+    /// The WAF profiles the routes name, compiled.
+    #[cfg(feature = "waf")]
+    pub waf: waf::Profiles,
 }
 
 struct GatewayProxy {
@@ -226,6 +231,16 @@ struct Ctx {
     mirror: Option<mirror::Tee>,
     /// The request's place on its client connection, for the metrics.
     conn: Option<conn::Request>,
+    /// `namespace/name` of the route that matched, for the metrics and the
+    /// access log; empty when none did.
+    route: String,
+    /// What the WAF made of the request, if its rule has a WAF profile: the
+    /// result, as in `gw_waf_requests_total`, and the rules that matched.
+    waf: Option<(&'static str, Vec<String>)>,
+    /// The request target as the client sent it, when normalizing the path
+    /// changed it: what the WAF inspects.
+    #[cfg(feature = "waf")]
+    original_uri: Option<http::Uri>,
 }
 
 /// The error a response filter raises to have Pingora retry the request.
@@ -275,6 +290,57 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// limit applies below it.
 const MAX_ATTEMPTS: usize = 64;
 
+impl GatewayProxy {
+    /// Runs the rule's WAF profile on the request: the status to answer
+    /// with, or None to forward it. Without the profile compiled, or
+    /// without the waf feature, the answer is 503: the request is not
+    /// forwarded with fewer rules than its policy asks for. Records the
+    /// result in the metrics and in `ctx` for the access log.
+    async fn waf(&self, session: &mut Session, ctx: &mut Ctx, profile: &gw_model::v1alpha1::WafProfile) -> Result<Option<http::StatusCode>> {
+        let port = self.port.to_string();
+        let result_labels = |result| labels(&[("port", &port), ("route", &ctx.route), ("result", result)]);
+        #[cfg(feature = "waf")]
+        if let Some(w) = ctx.config.waf.get(&profile.name).cloned() {
+            let i = w.inspect(session, self.port, ctx.original_uri.as_ref()).await?;
+            let (result, status) = match i.verdict {
+                waf::Verdict::Pass => ("allowed", None),
+                // The rules did not finish: DetectionOnly forwards, as it
+                // promises not to block; Enforce does not forward a request
+                // it could not inspect.
+                waf::Verdict::Failed if w.detection_only => ("error", None),
+                waf::Verdict::Failed => ("error", Some(http::StatusCode::INTERNAL_SERVER_ERROR)),
+                waf::Verdict::Deny { .. } if w.detection_only => ("detected", None),
+                // Never in DetectionOnly: it passes large bodies.
+                waf::Verdict::TooLarge => ("too_large", Some(http::StatusCode::PAYLOAD_TOO_LARGE)),
+                waf::Verdict::Deny { status, .. } => {
+                    ("denied", Some(http::StatusCode::from_u16(status).unwrap_or(http::StatusCode::FORBIDDEN)))
+                }
+            };
+            if result == "denied" || result == "detected" {
+                let req = session.req_header();
+                let what = if result == "denied" { "denied" } else { "would deny" };
+                info!("waf {what} {} {}: rules {}", req.method, req.uri.path(), i.matched.join(","));
+            }
+            METRICS.waf_requests.with(&result_labels(result)).inc();
+            for id in &i.matched {
+                METRICS.waf_rule_matches.with(&labels(&[("rule", id), ("result", result)])).inc();
+            }
+            let by_route = labels(&[("port", &port), ("route", &ctx.route)]);
+            METRICS.waf_duration.with(&by_route).observe(i.engine_time);
+            if let Some(reason) = i.body_skipped {
+                let l = labels(&[("port", &port), ("route", &ctx.route), ("reason", reason)]);
+                METRICS.waf_bodies_not_inspected.with(&l).inc();
+            }
+            ctx.waf = Some((result, i.matched));
+            return Ok(status);
+        }
+        let _ = (session, profile);
+        METRICS.waf_requests.with(&result_labels("unavailable")).inc();
+        ctx.waf = Some(("unavailable", Vec::new()));
+        Ok(Some(http::StatusCode::SERVICE_UNAVAILABLE))
+    }
+}
+
 #[async_trait]
 impl ProxyHttp for GatewayProxy {
     type CTX = Ctx;
@@ -295,6 +361,10 @@ impl ProxyHttp for GatewayProxy {
             tries: 0,
             mirror: None,
             conn: None,
+            route: String::new(),
+            waf: None,
+            #[cfg(feature = "waf")]
+            original_uri: None,
         }
     }
 
@@ -326,8 +396,20 @@ impl ProxyHttp for GatewayProxy {
             respond(session, Response::status(http::StatusCode::BAD_REQUEST)).await?;
             return Ok(true);
         }
+        // A reference to the same bytes: nothing is copied.
+        #[cfg(feature = "waf")]
+        let before = session.req_header().uri.clone();
         match sanitize::path(session.req_header_mut(), self.paths) {
-            sanitize::Path::Go => {}
+            sanitize::Path::Go => {
+                // The WAF sees the path as the client sent it, as ModSecurity
+                // does in nginx: an evasion the normalization undoes (`//`,
+                // `/./`, `%61`) is still the client's, and the rules look
+                // for it.
+                #[cfg(feature = "waf")]
+                if session.req_header().uri != before {
+                    ctx.original_uri = Some(before);
+                }
+            }
             sanitize::Path::Redirect(location) => {
                 let mut r = Response::status(http::StatusCode::TEMPORARY_REDIRECT);
                 r.headers.push((http::header::LOCATION, location));
@@ -361,6 +443,17 @@ impl ProxyHttp for GatewayProxy {
                 Ok(true)
             }
             Decision::Forward(f) => {
+                if let Some(r) = &f.rule().source {
+                    ctx.route = format!("{}/{}", r.namespace, r.name);
+                }
+                if let Some(profile) = &f.rule().waf
+                    && let Some(status) = self.waf(session, ctx, profile).await?
+                {
+                    // The body may be unread: not worth reading.
+                    session.set_keepalive(None);
+                    respond(session, Response::status(status)).await?;
+                    return Ok(true);
+                }
                 // Edits to the downstream header carry over to the upstream
                 // request Pingora builds from it.
                 f.edit_request(&mut ReqHeader(session.req_header_mut()));
@@ -566,17 +659,12 @@ impl ProxyHttp for GatewayProxy {
         let duration = ctx.start.elapsed();
         let status = session.as_ref().response_written().map_or(0, |r| r.status.as_u16());
         let bytes_sent = session.as_ref().body_bytes_sent();
-        let (route, backend) = match &ctx.forward {
-            Some(f) => {
-                let src = f.rule().source.as_ref();
-                (src.map_or(String::new(), |r| format!("{}/{}", r.namespace, r.name)), f.upstream.backend.name.as_str())
-            }
-            None => (String::new(), ""),
-        };
+        let route = &ctx.route;
+        let backend = ctx.forward.as_ref().map_or("", |f| f.upstream.backend.name.as_str());
         let port = self.port.to_string();
         let code = status.to_string();
-        METRICS.requests.with(&labels(&[("port", &port), ("route", &route), ("backend", backend), ("code", &code)])).inc();
-        let by_route = labels(&[("port", &port), ("route", &route)]);
+        METRICS.requests.with(&labels(&[("port", &port), ("route", route), ("backend", backend), ("code", &code)])).inc();
+        let by_route = labels(&[("port", &port), ("route", route)]);
         METRICS.duration.with(&by_route).observe(duration);
         METRICS.response_bytes.with(&by_route).add(bytes_sent as u64);
         if ctx.tries > 1 {
@@ -597,7 +685,7 @@ impl ProxyHttp for GatewayProxy {
                 status,
                 duration,
                 bytes_sent,
-                route: &route,
+                route,
                 backend,
                 upstream: ctx.upstream.map(|a| a.to_string()),
                 attempts: ctx.tries,
@@ -606,6 +694,7 @@ impl ProxyHttp for GatewayProxy {
                     None if ctx.admitted.is_none() => Some("overloaded".into()),
                     None => None,
                 },
+                waf: ctx.waf.as_ref().map(|(result, rules)| (*result, rules.as_slice())),
             }
             .write();
         }
@@ -725,13 +814,18 @@ fn run_xds(
     first: tokio::sync::oneshot::Sender<()>,
 ) {
     let mut first = Some(first);
+    #[cfg(feature = "waf")]
+    let current = config.clone();
     // Both are built before either is stored, so a refused update changes
     // nothing.
-    let build = |res: &Resources| -> Result<(Snapshot, CertStore), String> {
+    let build = move |res: &Resources| -> Result<(Snapshot, CertStore), String> {
         let tls_tables = res.all::<TlsRouteTable>()?;
         let l4_tables = res.all::<L4RouteTable>()?;
         let listeners = res.all::<Listener>()?;
-        let routes = Config::new(res.all::<HttpRouteTable>()?, res.all::<Backend>()?, res.all::<EndpointSet>()?)
+        let http_tables = res.all::<HttpRouteTable>()?;
+        #[cfg(feature = "waf")]
+        let waf = waf::Profiles::build(&http_tables, &current.load().waf);
+        let routes = Config::new(http_tables, res.all::<Backend>()?, res.all::<EndpointSet>()?)
             .and_then(|c| c.with_tls(tls_tables))
             .and_then(|c| c.with_l4(l4_tables))
             .map_err(|e| e.to_string())?
@@ -739,12 +833,25 @@ fn run_xds(
         let certs = res.all::<Cert>()?;
         let upstream_tls = UpstreamTlsStore::new(&res.all::<Backend>()?, &certs);
         let cert_store = CertStore::new(&listeners, certs)?;
-        Ok((Snapshot { routes, upstream_tls }, cert_store))
+        Ok((
+            Snapshot {
+                routes,
+                upstream_tls,
+                #[cfg(feature = "waf")]
+                waf,
+            },
+            cert_store,
+        ))
     };
     let apply = move |res: &Resources| {
         let (snapshot, cert_store) = build(res).inspect_err(|_| {
             METRICS.config_updates.with(&labels(&[("result", "refused")])).inc();
         })?;
+        #[cfg(feature = "waf")]
+        let profiles = snapshot.waf.len();
+        #[cfg(not(feature = "waf"))]
+        let profiles = 0;
+        limit::set_waf_profiles(profiles);
         config.store(Arc::new(snapshot));
         certs.store(Arc::new(cert_store));
         METRICS.config_applied();
@@ -807,11 +914,11 @@ fn main() {
     shutdown::configure(conf, grace);
     server.bootstrap();
 
-    let max_in_flight = match env("GW_MAX_IN_FLIGHT") {
-        Some(v) => v.parse().expect("GW_MAX_IN_FLIGHT must be a number, 0 for no limit"),
-        None => limit::default_max(limit::memory_limit()),
-    };
-    limit::set_max(max_in_flight);
+    match env("GW_MAX_IN_FLIGHT") {
+        Some(v) => limit::set_max(v.parse().expect("GW_MAX_IN_FLIGHT must be a number, 0 for no limit")),
+        None => limit::follow_memory(limit::memory_limit()),
+    }
+    let max_in_flight = limit::state().1;
     let access_log = env("GW_ACCESS_LOG").is_none_or(|v| v != "off");
     let idle = shutdown::seconds(env("GW_IDLE_SECONDS"), "GW_IDLE_SECONDS", IDLE_TIMEOUT);
     let h2_idle = shutdown::seconds(env("GW_H2_IDLE_SECONDS"), "GW_H2_IDLE_SECONDS", idle);
