@@ -371,8 +371,20 @@ injection, SQL injection or path traversal in an attribute went from 403 to
 new engine on all but two: XML that does not parse, or that has a DTD with
 an external entity, which it answers 400 and we forward, before and after.
 The likely cause is rule 200002 (`REQBODY_ERROR`) of ModSecurity's
-`modsecurity.conf-recommended`, which the proxy does not load. The openappsec
-data sets below were last run with 0.19.0.
+`modsecurity.conf-recommended`, which the proxy does not load. On the
+openappsec data sets below, all 73,924 malicious requests, 13,840 legitimate
+ones (20 from each of the 692 sites) and 208 more with an XML body, the old
+and the new engine answered every request the same, with all of CRS and with
+`scope: RCE`, at PL1.
+
+**ModSecurity v3.0.19 has moved on.** On the malicious set the proxy still
+gives ModSecurity v3.0.17's verdict on every request, but v3.0.19 blocks
+1,416 more, all path traversal (82.3% against our 77.3%): v3.0.17's
+`t:utf8toUnicode` leaves the first byte of an overlong sequence behind its
+decoded character, which breaks up `etc/passwd`, and so does our fix, which
+copies it. Its release notes list this as a way around the rules, fixed,
+among 53 security advisories. To do: the same in our fix, and a review of the
+others.
 
 ### Against ModSecurity on real traffic (to fix)
 
