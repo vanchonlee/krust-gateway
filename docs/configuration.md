@@ -105,6 +105,13 @@ The request line, headers and a body of at most 64 KiB, chunked or not,
 are inspected. In Enforce a longer body is answered 413; `bodyLimitAction:
 Pass` forwards one that says its length uninspected instead.
 
+A body that the WAF cannot read, or that backends may read differently, is
+answered 400: JSON or XML that does not parse, XML with a DTD, a
+`multipart/form-data` body that is cut short or malformed. The access log
+has the rule: 200002 (does not parse), 200003, 200004 or 200016 (multipart).
+For a route whose clients send such bodies, exclude it:
+`exclusions: [{ruleIDs: [200003]}]`.
+
 Size the proxies for it: inspection takes CPU in proportion to the headers
 and body, most of all cookies. On a 2.1 GHz core a request took 0.25 ms
 with the whole rule set and no cookies, and 3.9 ms with 10 KiB of cookies

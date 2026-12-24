@@ -18,6 +18,18 @@ break the contract or flags.
   ModSecurity v3.0.17. It is denied now, as with v3.0.19: 1,416 more of
   28,314 traversal requests of a public test set, and no more of 14,048
   legitimate ones.
+- **The WAF let any attack through in a body it could not read**: JSON with
+  a comment or trailing text, XML with a DTD, a form without its final
+  boundary, or one that backends read in another way. Such a body is now
+  answered 400, by the rules ModSecurity recommends for it (200002, 200003,
+  200004, 200016); an exclusion can leave one out for a route. 9 more of
+  14,048 legitimate requests of the test set are denied, each by
+  ModSecurity too.
+- **The other advisories fixed in ModSecurity v3.0.19** were reviewed: 27 of
+  its 50 security entries applied to our engine and are fixed, among them
+  Base64, HTML and SQL decoding that attacks could cut short, and a JSON body
+  of 58 KB that took 28 seconds of a core and 240 MiB of memory. The list is
+  in the [WAF design](docs/design/waf.md#engine).
 
 ## v0.7.0 (2026-12-24)
 
