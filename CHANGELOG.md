@@ -71,12 +71,19 @@ Added (experimental):
   or SQL injection in an attribute (`<item a=";cat /etc/passwd">`) is
   forwarded, as ModSecurity v3 with the same rules forwards it. On a public
   set of 73,924 malicious requests the verdicts at paranoia level 1 are
-  those of ModSecurity v3.0.19, path traversal in overlong UTF-8
-  (`etc%c0%afpasswd`) included. That release fixes 53 security advisories;
-  which of the others concern this engine is still being reviewed.
+  those of ModSecurity v3.0.19. The security fixes of that release were
+  reviewed: 27 of its 50 entries applied to this engine and are fixed; the
+  list is in the [WAF design](docs/design/waf.md#engine).
+- **A body the WAF cannot read is denied**, as a backend may read an attack
+  in it: JSON or XML that does not parse, has more than 4,096 values or is
+  more than 64 levels deep, XML with a DTD, and a `multipart/form-data`
+  body that is cut short or that backends read in more than one way. The
+  rules are those ModSecurity recommends for it (200002, 200003, 200004,
+  200016), in every scope; an exclusion leaves one out for a route whose
+  clients send such bodies.
 - **What the WAF costs**: with the whole rule set, 0.25 ms of a 2.1 GHz
-  core per request without cookies and 3.9 ms with 10 KiB of them, as
-  browsers may send (1.9 ms with `scope: RCE`), against 0.12 and 0.14 ms
+  core per request without cookies and 4.1 ms with 10 KiB of them, as
+  browsers may send (2.3 ms with `scope: RCE`), against 0.11 and 0.13 ms
   without a policy. Measure with your traffic before relying on it; see
   [docs/configuration.md](docs/configuration.md#waf-experimental).
 - The WAF stays apart from the rest of the gateway: a panic in its engine

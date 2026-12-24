@@ -62,6 +62,16 @@ check "a chunked body over 64 KiB is answered 413" 413 \
   "$(code waf.example.com -H 'transfer-encoding: chunked' --data-binary @"$tmp/large" localhost:8080/api)"
 check "DetectionOnly forwards a chunked body unread" 200 \
   "$(code waf.example.com -H 'transfer-encoding: chunked' --data-binary @"$tmp/large" localhost:8080/watch)"
+json='content-type: application/json'
+check "a JSON body is read" 200 "$(code waf.example.com -H "$json" -d '{"q":"books"}' localhost:8080/api)"
+check "a JSON body that cannot be read is answered 400" 400 \
+  "$(code waf.example.com -H "$json" -d '{"q":"books"} x' localhost:8080/api)"
+check "exclusion: 200002 left out" 200 "$(code waf.example.com -H "$json" -d '{"q":"books"} x' localhost:8080/search)"
+check "an upload is read" 200 "$(code waf.example.com -F 'f=@test/waf/edge.yaml' localhost:8080/api)"
+form='content-type: multipart/form-data; boundary=b'
+part=$'--b\r\ncontent-disposition: form-data; name="f"; filename*=utf-8\'\'a.php\r\n\r\nx\r\n--b--\r\n'
+check "a form that backends read otherwise is answered 400" 400 \
+  "$(code waf.example.com -H "$form" --data-binary "$part" localhost:8080/api)"
 sleep 0.5
 check "DetectionOnly logs what it would deny" 1 "$(grep -c 'waf would deny GET /watch' "$tmp/proxy.log" || true)"
 check "four profiles compiled" 4 "$(grep -c 'waf profile .* rules, paranoia level' "$tmp/proxy.log" || true)"
@@ -74,7 +84,7 @@ metric() { # series as rendered; its value, or none
   curl -s localhost:19092/metrics | grep -F "$1 " | awk '{print $2}' | grep . || echo none
 }
 app='port="8080",route="web/app"'
-check "metrics: denied" 5 "$(metric "gw_waf_requests_total{$app,result=\"denied\"}")"
+check "metrics: denied" 7 "$(metric "gw_waf_requests_total{$app,result=\"denied\"}")"
 check "metrics: too large" 2 "$(metric "gw_waf_requests_total{$app,result=\"too_large\"}")"
 check "metrics: detected" 1 "$(metric "gw_waf_requests_total{$app,result=\"detected\"}")"
 check "metrics: 949110 matched every denied request" 5 \

@@ -36,23 +36,23 @@ costs most); the reduced set (340 rules) 70 ms and 4 to 18 MiB.
 
 Cookies cost far more than that. The same `GET` with a `Cookie` header of
 the kind browsers collect (analytics, consent, session tokens; made up, not
-recorded), 200 requests a second (engine 0.19.0; 0.20.0, which v0.7.0
-ships, [takes the same](#engine)), on a 4-vCPU virtual machine (Xeon at 2.1 GHz), median of three runs
+recorded), the engine and rules of v0.7.0, 200 requests a second, on a
+4-vCPU virtual machine (Xeon at 2.1 GHz), median of three runs
 (`ONLY='^cookie' test/waf/bench.sh`):
 
 | Cookies | No policy | `scope: RCE` | All of CRS |
 |---|---|---|---|
-| none | 0.12 ms | 0.19 ms | 0.25 ms |
-| 1 KiB | 0.12 ms | 0.49 ms | 0.89 ms |
-| 4 KiB | 0.13 ms | 0.99 ms | 1.92 ms |
-| 10 KiB | 0.14 ms | 1.93 ms | 3.88 ms |
+| none | 0.11 ms | 0.17 ms | 0.25 ms |
+| 1 KiB | 0.11 ms | 0.50 ms | 0.92 ms |
+| 4 KiB | 0.11 ms | 1.14 ms | 2.04 ms |
+| 10 KiB | 0.13 ms | 2.27 ms | 4.07 ms |
 
 What follows from it:
 
 - The rule set costs 86 to 118 µs per clean request without cookies, about
   40% of what a core can serve.
-- With 10 KiB of cookies it costs about 3.7 ms: a core serves some 260 such
-  requests a second instead of about 7,000. `scope: RCE` halves that cost.
+- With 10 KiB of cookies it costs about 3.9 ms: a core serves some 250 such
+  requests a second instead of about 7,800. `scope: RCE` costs a little over half as much.
 - Leaving out the rule files a backend does not need saves about a third of
   that for requests with a body, and nothing measurable for a short GET.
   Choosing rules by route is worth it for false positives and ownership
@@ -344,8 +344,8 @@ image carries the CRS version it was tested with.
 `test/waf/crs-regression.sh` runs the CRS regression tests through the
 proxy as the CRS project's CI runs them against ModSecurity (paranoia
 level 4, DetectionOnly, each test checked by the rule IDs logged), request
-rules only. With CRS 4.25.0, 4,533 of 4,616 pass (98.2%), in under two
-minutes with a debug build. The 83 that fail are listed with their reason in
+rules only. With CRS 4.25.0, 4,535 of 4,616 pass (98.2%), in under two
+minutes with a debug build. The 81 that fail are listed with their reason in
 `test/waf/crs-known-failures.txt`, and the script fails on any other:
 
 | Failing tests | Why |
@@ -355,7 +355,7 @@ minutes with a debug build. The 83 that fail are listed with their reason in
 | 2 | Answered by the proxy before the rules run: an escaped slash redirected (307), no `Host` (404). |
 | 1 | A body over 64 KiB, not inspected. |
 | 1 | The test expects a 400 for raw spaces in the request line, which the parser accepts escaped. |
-| 4 | 922130 (a special character in a multipart part header) not matched; not yet understood. |
+| 2 | A backslash in a multipart part's name: denied by 200003 (below) before the rules the tests expect. |
 
 **0.20.0** (from 0.19.0, December 2026): our three fixes apply unchanged,
 upstream has none of them yet. The engine's own corpus test (5,063) and the
@@ -370,8 +370,7 @@ injection, SQL injection or path traversal in an attribute went from 403 to
 200. ModSecurity v3.0.19 with the same rules gives the same verdict as the
 new engine on all but two: XML that does not parse, or that has a DTD with
 an external entity, which it answers 400 and we forward, before and after.
-The likely cause is rule 200002 (`REQBODY_ERROR`) of ModSecurity's
-`modsecurity.conf-recommended`, which the proxy does not load. On the
+The cause was rule 200002, which the proxy loads since (below). On the
 openappsec data sets below, all 73,924 malicious requests, 13,840 legitimate
 ones (20 from each of the 692 sites) and 208 more with an XML body, the old
 and the new engine answered every request the same, with all of CRS and with
@@ -383,9 +382,56 @@ character; that breaks up `etc/passwd`, and v3.0.19 fixed it as a way around
 the rules. So does our branch now, the same as v3.0.19 on 625 byte strings.
 It blocks 1,416 more of the malicious requests at PL1 with all of CRS (path
 traversal: 82.3%, was 77.3%) and 760 more with `scope: RCE`, and no more of
-the legitimate ones; on the malicious set every verdict is v3.0.19's. That
-release fixes 53 security advisories in all; which of the others apply to
-this engine is still to be reviewed.
+the legitimate ones; on the malicious set every verdict is v3.0.19's.
+
+**A body the engine cannot read is denied.** Until December 2026 the proxy
+forwarded a body whose parser had stopped: a form without its final
+boundary, JSON with a comment or anything after it, XML with a DTD. The
+rules had seen part of it, or nothing, and many backends read the whole, so
+any payload passed in such a body. The proxy now loads the rules for it
+from ModSecurity's `modsecurity.conf-recommended`, under their IDs:
+
+| Rule | Denies (400; 200004: 403) |
+|---|---|
+| 200002 | A body that does not parse as its `Content-Type` says, or past what the parser reads: 4,096 values or 64 levels in JSON or XML, a DTD's internal subset, a version of XML other than 1.0, an encoding that is no superset of ASCII (UTF-16 too, which ModSecurity reads). |
+| 200003 | A `multipart/form-data` body that parses, but that backends read in more than one way. |
+| 200004 | One with a line that may be another boundary. |
+| 200016 | A `filename=` inside a part's quoted name. |
+
+They run in every profile, `scope: RCE` included. An `exclusions` entry with
+the ID leaves one out for a route whose clients need it, such as one that
+takes saved web pages (`.mht` files, 200003) or forms from JavaMail, whose
+boundary (`----=_Part_...`) is often sent without the quotes it needs
+(200003). 200005, for a `filename` and `filename*` that differ, is not
+loaded: .NET's `HttpClient` sends such a pair for any name that is not
+ASCII, and the rules inspect both. Nor is 200007 (1,000 arguments): the
+engine reads every field of a form.
+
+**The advisories of ModSecurity v3.0.19.** That release fixes 53, in 50
+entries of its change log. Each was read, and tried where the proxy can
+reach it (95 requests, against v3.0.17 and v3.0.19). 27 of the 50 applied
+and are fixed, on branch `krust/v3.0.19` of our fork; the proxy now denies
+every one of the 95 that v3.0.19 denies, except a raw `#` in the request
+target, which does not reach the backend: the proxy cuts it off.
+
+| Advisories (GHSA-) | What they are | Here |
+|---|---|---|
+| 6vc5-6jv2-23c5, 2c7f-4p3h-5444, qgrh-jpmm-4gjv, 3f8r-632r-7f7r, 9mcv-6mfg-5rh7, 28fm-c3cp-5cjf, 7q3j-r64m-8gqp, 2292-qq94-gv8r, mm72-hhwm-8428, m5gx-rm2g-vhx4, 5xf6-vj93-f8mr, qgf7-g997-9888, fh6q-524m-g494, f2wv-xwh6-49f2 | Multipart parts that a backend reads otherwise than the rules: `filename*`, unquoted values and boundaries, a boundary inside a line, a multipart body in a part | Fixed (engine, and rules 200002 to 200004) |
+| rhcj-369w-cjx7, 96jg-6hw7-88gr | A small body that takes much memory and time: a long name copied for thousands of header lines or JSON values. One request of 58 KB took 240 MiB and 28 s of a core here | Fixed: answered 400 at once, with no more memory |
+| 4mh4-w2xj-wwww, g946-5f24-9jg5, 2x73-pmqm-jpgv, 9rc3-6x6f-c8qw, x7fw-2fmw-2rgh, 82g5-vc3j-xfr5 | XML with a DTD, in another version or encoding | Fixed (engine, and rule 200002) |
+| 9cv2-877h-9hmm | JSON with an unterminated string after it | Fixed (rule 200002) |
+| wwwj-74pc-mqg6, 6g2j-2436-v8x8, v36c-6mp3-f3p9, xxww-r6jm-qh9p, r2fc-q8vq-3p5r, rc8j-45h6-f49q, 47mw-9m43-92jv | Transformations that lose part of the value (Base64, SQL comments, HTML entities, CSS, hexadecimal literals, UTF-8) | Fixed; the 24 text transformations of ours give v3.0.19's output on 1,440 values |
+| rgrg-m6jp-jjcg, h297-22wh-624q, wmv5-gp2j-p998, jc9j-wm7g-6mf3, g6w5-g5v7-94m5, p9mv-4x95-hm55 | `multiMatch`, `skipAfter`, whitespace in `Content-Type`, a cookie without a name, absolute-form request targets | Not affected: the engine or the proxy already does it right |
+| vf75-9r8x-6pq3, 44gg-v9jw-j7ch, hjm5-7qww-m57w, 4678-fgqf-c58f, g2cc-j69w-g935, 925v-h679-9fj7, vfrh-2w66-6rp2, 6xv7-6fhc-jqxq, 8xhq-p394-q6fp, 2939-fr28-hww6, 2qcj-gv95-j6mv, 3qj7-7m5f-hp4v, rhq8-q449-6r57, gp35-rwgg-2p8w, 7fm7-grqq-f9x2, 3whg-22vv-595h, 44j9-r678-m47c | Lua, `@inspectFile`, `@verify*`, audit log files, `SecArgumentsLimit`, `SecParseXmlIntoArgs`, rules and configuration that neither the Core Rule Set nor the proxy uses, responses | Do not apply: the proxy uses none of it |
+
+On the data sets, at PL1, 9 more of the 14,048 legitimate requests are
+denied with all of CRS (3,993 to 4,002) and 12 more with `scope: RCE` (825
+to 837), every one of the 9 by v3.0.19 too: Base64 or protobuf sent as
+JSON or as a form, and JSON cut short. None of the malicious requests
+changed. Four of the Core Rule Set's regression tests through the proxy
+that failed now pass (922130: a part header with a control character went
+unseen), and two that expect 920120 and 920121 are denied by 200003 first.
+The engine's own corpus test passes the same 5,063.
 
 ### Against ModSecurity on real traffic (to fix)
 
@@ -419,7 +465,7 @@ To fix:
      as `%uf7c0` instead of decoding the bytes as v3 does, and
      `@detectSQLi`/`@detectXSS` gave libinjection the stand-ins' UTF-8
      (`1%A0and%A01%3D1%A0--` passed once the first was fixed). Patched on
-     branch `krust/0.20.0` of zentinel-modsec (from v0.20.0), used
+     branch `krust/v3.0.19` of zentinel-modsec (from v0.20.0), used
      through `[patch.crates-io]` in `proxy/Cargo.toml`, to send upstream.
      Upstream's own CRS corpus test passes unchanged (5,063).
    After both, the proxy and ModSecurity give the same verdict on all
@@ -450,7 +496,7 @@ To fix:
    cookie name) and on by default, with a way to turn them off; measure
    the false positive rate again with them.
 4. **Inspection time: measured, still to reduce.** Real requests carry
-   about 10 KB of cookies, which take 3.9 ms of CPU per request at PL1
+   about 10 KB of cookies, which take 4.1 ms of CPU per request at PL1
    ([above](#what-the-experiment-measured)), against about 0.25 ms without
    cookies.
 5. **A chunked body was not inspected: fixed.** Payloads for well-known

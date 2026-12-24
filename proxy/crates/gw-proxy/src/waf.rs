@@ -470,6 +470,20 @@ fn verdict(tx: &Transaction) -> Option<Verdict> {
     Some(Verdict::Deny { status, drop: i.drop_connection, rules: i.rule_ids.clone() })
 }
 
+/// A body the engine could not read as its Content-Type says, or that a
+/// backend may read otherwise: the other rules saw only part of it, or none,
+/// so passing it on would be a way around them. The rules and their IDs are
+/// those of ModSecurity's modsecurity.conf-recommended, which the Core Rule
+/// Set expects to be loaded with it; an exclusion can name them. Its 200007
+/// is left out: it is for engines that stop at the 1,000th argument, and this
+/// one reads every field of a form.
+const BODY_RULES: &str = r#"
+SecRule REQBODY_ERROR "!@eq 0" "id:200002,phase:2,t:none,log,deny,status:400,msg:'Failed to parse request body.',logdata:'%{reqbody_error_msg}',severity:2"
+SecRule MULTIPART_STRICT_ERROR "!@eq 0" "id:200003,phase:2,t:none,log,deny,status:400,msg:'Multipart request body failed strict validation.',severity:2"
+SecRule MULTIPART_UNMATCHED_BOUNDARY "@eq 1" "id:200004,phase:2,t:none,log,deny,msg:'Multipart parser detected a possible unmatched boundary.',severity:2"
+SecRule MULTIPART_PART_HEADERS "@rx (?i)\bname\s*=\s*\x22(?:[^\x22\x5c]|\x5c.)*?\x5c?\bfilename\*?\s*=" "id:200016,phase:2,t:none,log,deny,status:400,msg:'Multipart: filename parameter inside a quoted part name',severity:2"
+"#;
+
 /// The ModSecurity directives of a profile. The engine always blocks:
 /// [`Waf::detection_only`] decides what becomes of a verdict, so that a
 /// profile in detection logs the rules that would have denied.
@@ -486,6 +500,7 @@ fn directives(p: &WafProfile, crs: &Crs) -> Result<String, String> {
         // Code page 20127 (US-ASCII), as ModSecurity's modsecurity.conf.
         let _ = writeln!(d, "SecUnicodeMapFile {dir}/unicode.mapping 20127");
     }
+    d.push_str(BODY_RULES.trim_start());
     let _ = writeln!(d, "Include {dir}/crs-setup.conf");
     let _ = writeln!(
         d,
@@ -744,6 +759,40 @@ SecRule ARGS:a "@streq 4" "id:4,phase:1,pass,log"
         let json = request("POST", "/", &[("Content-Type", "application/json")]);
         assert_eq!(run(&waf, &json, br#"{"q":"books"}"#), Verdict::Pass);
         assert_eq!(run(&waf, &json, br#"{"user":{"q":"1 union select x"}}"#), deny("1"));
+    }
+
+    /// A body that the engine cannot read whole is not passed on.
+    #[test]
+    fn unreadable_bodies() {
+        let waf = Waf::from_rules(&format!("SecRuleEngine On\nSecRequestBodyAccess On\n{BODY_RULES}"));
+        let post = |content_type: &str, data: &str| {
+            let headers = [("Content-Type", content_type)];
+            match run(&waf, &request("POST", "/", &headers), data.as_bytes()) {
+                Verdict::Deny { status, rules, .. } => format!("{status} {}", rules.join(" ")),
+                Verdict::Pass => "pass".into(),
+                _ => "other".into(),
+            }
+        };
+        let json = "application/json";
+        assert_eq!(post(json, r#"{"q":"books"}"#), "pass");
+        assert_eq!(post(json, r#"{"q":"books"} trailing"#), "400 200002");
+        assert_eq!(post("application/vnd.api+json", "{q:1}"), "400 200002");
+        assert_eq!(post("text/xml", "<a>books</a>"), "pass");
+        assert_eq!(post("text/xml", r#"<!DOCTYPE a [<!ENTITY e "x">]><a>&e;</a>"#), "400 200002");
+        let form = "multipart/form-data; boundary=b";
+        let part = |head: &str, end: &str| format!("--b\r\nContent-Disposition: form-data; name=\"q\"{head}\r\n\r\nbooks{end}");
+        assert_eq!(post(form, &part("", "\r\n--b--\r\n")), "pass");
+        assert_eq!(post(form, &part("; filename=\"a.txt\"", "\r\n--b--")), "pass");
+        assert_eq!(post(form, &part("", "")), "400 200002");
+        assert_eq!(post(form, &part("; filename*=utf-8''a.php", "\r\n--b--\r\n")), "400 200003");
+        assert_eq!(post(form, &part("", "\r\n--other\r\n")), "400 200002");
+        assert_eq!(post(form, &part("", "\r\n--b--\r\n").replace("\"q\"", "\"q; filename=a.php\"")), "400 200016");
+        // Any form field is read, however many
+        assert_eq!(post("application/x-www-form-urlencoded", &"a=1&".repeat(5000)), "pass");
+        // No body, whatever its type (an empty POST, or one passed unread)
+        for t in [json, "text/xml", form, "application/x-www-form-urlencoded", "image/png"] {
+            assert_eq!(post(t, ""), "pass", "{t}");
+        }
     }
 
     fn table(names: &[&str]) -> HttpRouteTable {
