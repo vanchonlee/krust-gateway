@@ -106,16 +106,18 @@ are inspected. In Enforce a longer body is answered 413; `bodyLimitAction:
 Pass` forwards one that says its length uninspected instead.
 
 A body that the WAF cannot read, or that backends may read differently, is
-answered 400: JSON or XML that does not parse, XML with a DTD, a
+answered 400 (403 by 200004): JSON or XML that does not parse, or that has
+more than 4,096 values or 64 levels, XML with a DTD, a
 `multipart/form-data` body that is cut short or malformed. The access log
-has the rule: 200002 (does not parse), 200003, 200004 or 200016 (multipart).
+has the rule: 200002 (does not parse, or past those limits), 200003, 200004
+or 200016 (multipart).
 For a route whose clients send such bodies, exclude it:
 `exclusions: [{ruleIDs: [200003]}]`.
 
 Size the proxies for it: inspection takes CPU in proportion to the headers
 and body, most of all cookies. On a 2.1 GHz core a request took 0.25 ms
-with the whole rule set and no cookies, and 3.9 ms with 10 KiB of cookies
-(1.9 ms with `scope: RCE`), against 0.14 ms without a policy.
+with the whole rule set and no cookies, and 4.1 ms with 10 KiB of cookies
+(2.3 ms with `scope: RCE`), against 0.13 ms without a policy.
 `gw_waf_inspection_duration_seconds` shows what yours take. Design,
 measurements and what other WAFs do: [design/waf.md](design/waf.md).
 

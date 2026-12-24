@@ -42,17 +42,17 @@ recorded), the engine and rules of v0.7.0, 200 requests a second, on a
 
 | Cookies | No policy | `scope: RCE` | All of CRS |
 |---|---|---|---|
-| none | 0.12 ms | 0.19 ms | 0.25 ms |
-| 1 KiB | 0.12 ms | 0.49 ms | 0.89 ms |
-| 4 KiB | 0.13 ms | 0.99 ms | 1.92 ms |
-| 10 KiB | 0.14 ms | 1.93 ms | 3.88 ms |
+| none | 0.11 ms | 0.17 ms | 0.25 ms |
+| 1 KiB | 0.11 ms | 0.50 ms | 0.92 ms |
+| 4 KiB | 0.11 ms | 1.14 ms | 2.04 ms |
+| 10 KiB | 0.13 ms | 2.27 ms | 4.07 ms |
 
 What follows from it:
 
 - The rule set costs 86 to 118 µs per clean request without cookies, about
   40% of what a core can serve.
-- With 10 KiB of cookies it costs about 3.7 ms: a core serves some 260 such
-  requests a second instead of about 7,000. `scope: RCE` halves that cost.
+- With 10 KiB of cookies it costs about 3.9 ms: a core serves some 250 such
+  requests a second instead of about 7,800. `scope: RCE` costs a little over half as much.
 - Leaving out the rule files a backend does not need saves about a third of
   that for requests with a body, and nothing measurable for a short GET.
   Choosing rules by route is worth it for false positives and ownership
@@ -496,7 +496,7 @@ To fix:
    cookie name) and on by default, with a way to turn them off; measure
    the false positive rate again with them.
 4. **Inspection time: measured, still to reduce.** Real requests carry
-   about 10 KB of cookies, which take 3.9 ms of CPU per request at PL1
+   about 10 KB of cookies, which take 4.1 ms of CPU per request at PL1
    ([above](#what-the-experiment-measured)), against about 0.25 ms without
    cookies.
 5. **A chunked body was not inspected: fixed.** Payloads for well-known

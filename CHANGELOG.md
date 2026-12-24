@@ -4,33 +4,6 @@ All notable changes are listed here. The project follows
 [Semantic Versioning](https://semver.org/); before 1.0, minor versions may
 break the contract or flags.
 
-## Unreleased
-
-- **WAF engine: zentinel-modsec 0.20.0** (was 0.19.0), still with our three
-  fixes. An XML body is now matched as ModSecurity v3 matches it: the rules
-  see the text of its elements, and only the Java rules (944) its attributes.
-  Before, every rule also saw the attributes, so an attack in an XML
-  attribute (`<item a=";cat /etc/passwd">`) that was denied is now
-  forwarded, as ModSecurity with the same rules forwards it. The Core Rule Set's regression tests give the same results, and
-  the CPU per request is the same.
-- **The WAF let some path traversal through**: `/etc/passwd` and the like
-  written with overlong UTF-8 (`etc%c0%afpasswd`) passed the rules, as with
-  ModSecurity v3.0.17. It is denied now, as with v3.0.19: 1,416 more of
-  28,314 traversal requests of a public test set, and no more of 14,048
-  legitimate ones.
-- **The WAF let any attack through in a body it could not read**: JSON with
-  a comment or trailing text, XML with a DTD, a form without its final
-  boundary, or one that backends read in another way. Such a body is now
-  answered 400, by the rules ModSecurity recommends for it (200002, 200003,
-  200004, 200016); an exclusion can leave one out for a route. 9 more of
-  14,048 legitimate requests of the test set are denied, each by
-  ModSecurity too.
-- **The other advisories fixed in ModSecurity v3.0.19** were reviewed: 27 of
-  its 50 security entries applied to our engine and are fixed, among them
-  Base64, HTML and SQL decoding that attacks could cut short, and a JSON body
-  of 58 KB that took 28 seconds of a core and 240 MiB of memory. The list is
-  in the [WAF design](docs/design/waf.md#engine).
-
 ## v0.7.0 (2026-12-24)
 
 Upgrading: Helm does not upgrade CRDs. Apply `charts/krust-gateway/crds`
@@ -76,7 +49,8 @@ Added (experimental):
   cannot forward a body it has partly read). DetectionOnly forwards both
   unread. A gRPC body is inspected only when it says its length and fits.
 - **A web application firewall**: the OWASP Core Rule Set 4.25.0, run in
-  the proxy by zentinel-modsec, before the request is forwarded.
+  the proxy by zentinel-modsec 0.20.0 with fixes of ours, before the
+  request is forwarded.
   `GatewayParameters.spec.waf` turns it on for a Gateway; a `WAFPolicy`
   (`gateway.krust.io`) on a Gateway, one of its listeners, an HTTPRoute or
   GRPCRoute, or one of their rules chooses the mode (`Enforce`,
@@ -92,9 +66,24 @@ Added (experimental):
   by route, matches by rule, bodies not inspected, time in the rules) and
   the access log's `waf` and `waf_rules` show what it does; see
   [docs/metrics.md](docs/metrics.md#web-application-firewall).
+- **What the WAF does not see**: in an XML body the rules match the text of
+  the elements, and only the Java rules (944) the attributes, so a command
+  or SQL injection in an attribute (`<item a=";cat /etc/passwd">`) is
+  forwarded, as ModSecurity v3 with the same rules forwards it. On a public
+  set of 73,924 malicious requests the verdicts at paranoia level 1 are
+  those of ModSecurity v3.0.19. The security fixes of that release were
+  reviewed: 27 of its 50 entries applied to this engine and are fixed; the
+  list is in the [WAF design](docs/design/waf.md#engine).
+- **A body the WAF cannot read is denied**, as a backend may read an attack
+  in it: JSON or XML that does not parse, has more than 4,096 values or is
+  more than 64 levels deep, XML with a DTD, and a `multipart/form-data`
+  body that is cut short or that backends read in more than one way. The
+  rules are those ModSecurity recommends for it (200002, 200003, 200004,
+  200016), in every scope; an exclusion leaves one out for a route whose
+  clients send such bodies.
 - **What the WAF costs**: with the whole rule set, 0.25 ms of a 2.1 GHz
-  core per request without cookies and 3.9 ms with 10 KiB of them, as
-  browsers may send (1.9 ms with `scope: RCE`), against 0.12 and 0.14 ms
+  core per request without cookies and 4.1 ms with 10 KiB of them, as
+  browsers may send (2.3 ms with `scope: RCE`), against 0.11 and 0.13 ms
   without a policy. Measure with your traffic before relying on it; see
   [docs/configuration.md](docs/configuration.md#waf-experimental).
 - The WAF stays apart from the rest of the gateway: a panic in its engine
