@@ -59,7 +59,7 @@ proxy Deployment per Gateway (Rust, Pingora) applies it, without restarts.
 - **WAF (experimental).** The OWASP Core Rule Set in the proxy, per route
   rule, with a `WAFPolicy` ([configuration](docs/configuration.md#waf-experimental)).
 
-**Status: early (v0.6.1).** Not yet run in production. The xDS contract,
+**Status: early (v0.7.0).** Not yet run in production. The xDS contract,
 the `gateway.krust.io` API and the flags may still change.
 
 > [!NOTE]
@@ -74,14 +74,14 @@ Needs the Gateway API CRDs (v1.7.0):
 ```sh
 kubectl apply --server-side -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.7.0/standard-install.yaml
 helm install krust-gateway oci://ghcr.io/vanchonlee/charts/krust-gateway \
-  --version 0.6.1 --namespace krust-gateway-system --create-namespace
+  --version 0.7.0 --namespace krust-gateway-system --create-namespace
 ```
 
-Without Helm: `kubectl apply -f https://github.com/vanchonlee/krust-gateway/releases/download/v0.6.1/install.yaml`.
+Without Helm: `kubectl apply -f https://github.com/vanchonlee/krust-gateway/releases/download/v0.7.0/install.yaml`.
 The chart creates the GatewayClass `krust`. Try a Gateway and a route:
 
 ```sh
-kubectl apply -f https://raw.githubusercontent.com/vanchonlee/krust-gateway/v0.6.1/deploy/kind/smoke.yaml
+kubectl apply -f https://raw.githubusercontent.com/vanchonlee/krust-gateway/v0.7.0/deploy/kind/smoke.yaml
 kubectl -n smoke wait gateway/edge --for=condition=Programmed
 kubectl -n smoke port-forward svc/krust-edge 8080:80 &
 curl -s localhost:8080/ | grep -i x-gateway

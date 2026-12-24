@@ -264,7 +264,7 @@ footer a{color:var(--mute)}
 <header class="hero" id="top">
   <div class="wrap">
     <div>
-      <a class="pill" href="https://github.com/vanchonlee/krust-gateway/releases"><i></i>v0.6.1 · Gateway API v1.7.0 conformant</a>
+      <a class="pill" href="https://github.com/vanchonlee/krust-gateway/releases"><i></i>v0.7.0 · Gateway API v1.7.0 conformant</a>
       <h1>Kubernetes Gateway API<br><span>with a Rust data plane</span></h1>
       <p class="lead">Krust Gateway is an open source Gateway API implementation. A Go controller compiles your Gateways and routes into delta xDS; a proxy built on Pingora serves each Gateway and applies every change without a restart.</p>
       <div class="inst">
@@ -399,10 +399,10 @@ footer a{color:var(--mute)}
       <div class="step"><div class="no">Step 2</div><h3>The controller</h3><p>Into <code>krust-gateway-system</code>.</p>
         <div class="code"><pre id="c2">helm install krust-gateway \
   oci://ghcr.io/vanchonlee/charts/krust-gateway \
-  --version 0.6.1 \
+  --version 0.7.0 \
   --namespace krust-gateway-system --create-namespace</pre><button class="copy" type="button" data-copy="c2">Copy</button></div></div>
       <div class="step"><div class="no">Step 3</div><h3>A Gateway and a route</h3><p>The proxy Service is named <code>krust-&lt;gateway&gt;</code>.</p>
-        <div class="code"><pre id="c3">kubectl apply -f https://raw.githubusercontent.com/vanchonlee/krust-gateway/v0.6.1/deploy/kind/smoke.yaml
+        <div class="code"><pre id="c3">kubectl apply -f https://raw.githubusercontent.com/vanchonlee/krust-gateway/v0.7.0/deploy/kind/smoke.yaml
 kubectl -n smoke wait gateway/edge --for=condition=Programmed
 kubectl -n smoke port-forward svc/krust-edge 8080:80 &amp;
 curl -s localhost:8080/ | grep -i x-gateway</pre><button class="copy" type="button" data-copy="c3">Copy</button></div></div>
@@ -443,8 +443,8 @@ curl -s localhost:8080/ | grep -i x-gateway</pre><button class="copy" type="butt
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
 const cmds = {
-  helm: '<span class="d">$ </span>helm install krust-gateway oci://ghcr.io/vanchonlee/charts/krust-gateway \\\n    --version 0.6.1 --namespace krust-gateway-system --create-namespace',
-  kubectl: '<span class="d">$ </span>kubectl apply -f https://github.com/vanchonlee/krust-gateway/releases/download/v0.6.1/install.yaml'
+  helm: '<span class="d">$ </span>helm install krust-gateway oci://ghcr.io/vanchonlee/charts/krust-gateway \\\n    --version 0.7.0 --namespace krust-gateway-system --create-namespace',
+  kubectl: '<span class="d">$ </span>kubectl apply -f https://github.com/vanchonlee/krust-gateway/releases/download/v0.7.0/install.yaml'
 };
 
 const hl = t => esc(t).replace(/^(\s*-?\s*)([A-Za-z]+):/gm, '$1<span class="k">$2</span>:');

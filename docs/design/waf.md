@@ -1,6 +1,7 @@
 # Design: web application firewall
 
-Status: proposal, on the `waf-experiment` branch. Nothing here is released.
+Status: experimental, released in v0.7.0. What is not done yet is marked so,
+here and under [Steps](#steps).
 
 ## Goal
 
@@ -33,10 +34,25 @@ Compiling the rules, measured in a separate program with the same engine:
 all of CRS (698 rules) takes 100 to 180 ms and 14 to 42 MiB (the first copy
 costs most); the reduced set (340 rules) 70 ms and 4 to 18 MiB.
 
+Cookies cost far more than that. The same `GET` with a `Cookie` header of
+the kind browsers collect (analytics, consent, session tokens; made up, not
+recorded), the engine and rules of v0.7.0, 200 requests a second, on a
+4-vCPU virtual machine (Xeon at 2.1 GHz), median of three runs
+(`ONLY='^cookie' test/waf/bench.sh`):
+
+| Cookies | No policy | `scope: RCE` | All of CRS |
+|---|---|---|---|
+| none | 0.12 ms | 0.19 ms | 0.25 ms |
+| 1 KiB | 0.12 ms | 0.49 ms | 0.89 ms |
+| 4 KiB | 0.13 ms | 0.99 ms | 1.92 ms |
+| 10 KiB | 0.14 ms | 1.93 ms | 3.88 ms |
+
 What follows from it:
 
-- The rule set costs 86 to 118 µs per clean request, about 40% of what a
-  core can serve.
+- The rule set costs 86 to 118 µs per clean request without cookies, about
+  40% of what a core can serve.
+- With 10 KiB of cookies it costs about 3.7 ms: a core serves some 260 such
+  requests a second instead of about 7,000. `scope: RCE` halves that cost.
 - Leaving out the rule files a backend does not need saves about a third of
   that for requests with a body, and nothing measurable for a short GET.
   Choosing rules by route is worth it for false positives and ownership
@@ -308,7 +324,8 @@ WAFPolicy applies. What keeps it so, and what checks it:
   profile), so that WAF profiles do not get the proxy killed for memory at
   full load.
 - **CPU** is shared: requests to routes with the WAF take more of it
-  (about 100 µs each with the Core Rule Set), and a flood of them slows the
+  (about 100 µs each with the Core Rule Set, and up to 4 ms with 10 KiB of
+  cookies), and a flood of them slows the
   proxy for every route, as any expensive route would. Size proxies for
   it, or put the WAF's routes on a Gateway of their own.
 - **The controller** has no failure path from WAFPolicies into routing: a
@@ -402,10 +419,10 @@ To fix:
 3. **Default exclusions for third-party cookies.** Narrow (rule ID and
    cookie name) and on by default, with a way to turn them off; measure
    the false positive rate again with them.
-4. **Inspection time.** Real requests carry about 10 KB of cookies: a rough
-   reading gave 3 to 4 ms of CPU per request through the rules at PL1,
-   against about 0.1 ms in the benchmark. Measure it with
-   `gw_waf_inspection_duration_seconds` before it goes in the sizing docs.
+4. **Inspection time: measured, still to reduce.** Real requests carry
+   about 10 KB of cookies, which take 3.9 ms of CPU per request at PL1
+   ([above](#what-the-experiment-measured)), against about 0.25 ms without
+   cookies.
 5. **A chunked body was not inspected: fixed.** Payloads for well-known
    RCEs (Log4Shell, Spring4Shell, Spring Cloud Function, Text4Shell,
    Confluence and Struts OGNL, PHP-CGI CVE-2024-4577, PHPUnit
@@ -420,7 +437,7 @@ To fix:
    `/.../` segments is caught only by 930100/930110, which the RCE-only
    profile leaves out, as it does 920420, which catches the PHPUnit and
    Java serialized bodies. `scope: RCE` keeps them: 920420 with
-   `text/plain` allowed (browser beacons are 638 of the 671 legitimate
+   `text/plain` allowed, so a PHPUnit payload sent as that passes (browser beacons are 638 of the 671 legitimate
    requests 920420 denies), and 930100/930110, which denied none.
    Measured with them, at PL1: 3.3% of the 4,000 legitimate requests
    denied (2.5% without them), the same as ModSecurity request for
@@ -435,7 +452,7 @@ To fix:
 
 1. `GatewayParameters.spec.waf`, `WAFPolicy` with `targetRefs` and `mode`,
    Atomic defaults, status; the proxy compiles one profile per mode.
-   Done on branch `waf-experiment`.
+   Done.
 2. `paranoiaLevel`, `technologies`, `exclusions`; profile limit; metrics
    and the access log (done).
 3. Inspecting the first part of a longer body and a `bodyLimit` over

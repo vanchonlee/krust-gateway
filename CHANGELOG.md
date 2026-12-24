@@ -4,19 +4,16 @@ All notable changes are listed here. The project follows
 [Semantic Versioning](https://semver.org/); before 1.0, minor versions may
 break the contract or flags.
 
-## Unreleased
+## v0.7.0 (2026-12-24)
+
+Upgrading: Helm does not upgrade CRDs. Apply `charts/krust-gateway/crds`
+before using `spec.waf` or a WAFPolicy: an older GatewayParameters CRD
+drops the field without a word, and there is no WAFPolicy CRD before this
+version. Nothing is inspected until a Gateway's GatewayParameters turn the
+WAF on.
 
 Security:
 
-- **The WAF did not inspect a body without `Content-Length`.** A chunked
-  request body went to the backend uninspected, so any attack in a body
-  passed the rules by being sent chunked. Such a body is now read and
-  inspected up to 64 KiB, and a longer one is answered 413 (Pingora cannot
-  forward a body it has partly read). In Enforce a body that says it is
-  longer than 64 KiB is answered 413 as well, unless the new WAFPolicy
-  field `bodyLimitAction: Pass` asks for it to be forwarded uninspected.
-  DetectionOnly forwards both unread, as before. A gRPC body is inspected
-  only when it says its length and fits.
 - **A `Host` that is not a name could be routed by one hostname and served
   as another.** Routing took the name up to the last colon and compared
   its end with a wildcard hostname, whatever else the value held. A
@@ -46,7 +43,11 @@ Added (experimental):
   clean e-commerce requests, against 39% for every rule. It does not look
   for SQL injection or XSS.
 - **`WAFPolicy.spec.bodyLimitAction`** (`Reject`, `Pass`): what Enforce
-  does with a body over 64 KiB.
+  does with a body over 64 KiB. By default it is answered 413; `Pass`
+  forwards one that says its length uninspected. A chunked body is
+  inspected up to 64 KiB, and a longer one is always answered 413 (Pingora
+  cannot forward a body it has partly read). DetectionOnly forwards both
+  unread. A gRPC body is inspected only when it says its length and fits.
 - **A web application firewall**: the OWASP Core Rule Set 4.25.0, run in
   the proxy by zentinel-modsec, before the request is forwarded.
   `GatewayParameters.spec.waf` turns it on for a Gateway; a `WAFPolicy`
@@ -56,7 +57,7 @@ Added (experimental):
   backend (rules for the others are left out) and exclusions. The most
   specific policy applies whole (GEP-713 Atomic defaults); status is in
   `status.ancestors`. The request line, headers and a body of at most
-  64 KiB are inspected (see Security above for a longer one). At most 8
+  64 KiB are inspected (see `bodyLimitAction` for a longer one). At most 8
   different settings per Gateway. The proxy image is built with the `waf`
   feature and ships the rule set; a proxy without it answers 503 to rules
   with a policy. See [docs/design/waf.md](docs/design/waf.md).
@@ -64,6 +65,11 @@ Added (experimental):
   by route, matches by rule, bodies not inspected, time in the rules) and
   the access log's `waf` and `waf_rules` show what it does; see
   [docs/metrics.md](docs/metrics.md#web-application-firewall).
+- **What the WAF costs**: with the whole rule set, 0.25 ms of a 2.1 GHz
+  core per request without cookies and 3.9 ms with 10 KiB of them, as
+  browsers may send (1.9 ms with `scope: RCE`), against 0.12 and 0.14 ms
+  without a policy. Measure with your traffic before relying on it; see
+  [docs/configuration.md](docs/configuration.md#waf-experimental).
 - The WAF stays apart from the rest of the gateway: a panic in its engine
   while compiling a profile leaves that profile out (503 for its rules)
   instead of stopping configuration updates, and one while inspecting a
