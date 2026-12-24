@@ -103,7 +103,13 @@ spec:
 
 The request line, headers and a body of at most 64 KiB, chunked or not,
 are inspected. In Enforce a longer body is answered 413; `bodyLimitAction:
-Pass` forwards one that says its length uninspected instead. Design,
+Pass` forwards one that says its length uninspected instead.
+
+Size the proxies for it: inspection takes CPU in proportion to the headers
+and body, most of all cookies. On a 2.1 GHz core a request took 0.25 ms
+with the whole rule set and no cookies, and 3.9 ms with 10 KiB of cookies
+(1.9 ms with `scope: RCE`), against 0.14 ms without a policy.
+`gw_waf_inspection_duration_seconds` shows what yours take. Design,
 measurements and what other WAFs do: [design/waf.md](design/waf.md).
 
 The proxy is configured by the controller through `GW_*` environment

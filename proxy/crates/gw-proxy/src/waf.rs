@@ -80,10 +80,12 @@ const RCE_OUT_TAGS: &[&str] = &[
 ];
 
 /// Rules with those tags that scope RCE keeps, as they stop RCE exploits:
-/// 920420, a content type not allowed (PHPUnit's `eval-stdin.php`, Java
-/// serialized objects), and 930100/930110, path traversal (NemesIIS, CVE-
-/// 2026-142748). None of them denied a clean request in the measurements of
-/// docs/design/waf.md once text/plain is allowed.
+/// 920420, a content type not allowed (Java serialized objects; not
+/// PHPUnit's `eval-stdin.php` sent as text/plain, which is allowed), and
+/// 930100/930110, path traversal (NemesIIS, CVE-2026-142748). With them
+/// 3.3% of the clean requests in the measurements of docs/design/waf.md
+/// are denied, against 2.5% without: 920420's doing, 930100 and 930110
+/// denied none.
 const RCE_KEEP: &[u32] = &[920420, 930100, 930110];
 
 /// Scope RCE allows these content types: CRS's, and text/plain, which
