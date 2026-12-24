@@ -49,7 +49,7 @@ Added (experimental):
   cannot forward a body it has partly read). DetectionOnly forwards both
   unread. A gRPC body is inspected only when it says its length and fits.
 - **A web application firewall**: the OWASP Core Rule Set 4.25.0, run in
-  the proxy by zentinel-modsec 0.20.0 with three fixes of ours, before the
+  the proxy by zentinel-modsec 0.20.0 with fixes of ours, before the
   request is forwarded.
   `GatewayParameters.spec.waf` turns it on for a Gateway; a `WAFPolicy`
   (`gateway.krust.io`) on a Gateway, one of its listeners, an HTTPRoute or
