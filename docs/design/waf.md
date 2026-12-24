@@ -36,8 +36,8 @@ costs most); the reduced set (340 rules) 70 ms and 4 to 18 MiB.
 
 Cookies cost far more than that. The same `GET` with a `Cookie` header of
 the kind browsers collect (analytics, consent, session tokens; made up, not
-recorded), the engine and rules of v0.7.0, 200 requests a second, on a
-4-vCPU virtual machine (Xeon at 2.1 GHz), median of three runs
+recorded), 200 requests a second (engine 0.19.0; 0.20.0, which v0.7.0
+ships, [takes the same](#engine)), on a 4-vCPU virtual machine (Xeon at 2.1 GHz), median of three runs
 (`ONLY='^cookie' test/waf/bench.sh`):
 
 | Cookies | No policy | `scope: RCE` | All of CRS |
