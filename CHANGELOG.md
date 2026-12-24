@@ -4,6 +4,17 @@ All notable changes are listed here. The project follows
 [Semantic Versioning](https://semver.org/); before 1.0, minor versions may
 break the contract or flags.
 
+## Unreleased
+
+- **WAF engine: zentinel-modsec 0.20.0** (was 0.19.0), still with our three
+  fixes. An XML body is now matched as ModSecurity v3 matches it: the rules
+  see the text of its elements, and only the Java rules (944) its attributes.
+  Before, every rule also saw the attributes, so an attack in an XML
+  attribute (`<item a=";cat /etc/passwd">`) that was denied is now
+  forwarded, as ModSecurity with the same rules forwards it. Nothing else
+  changes: the Core Rule Set's regression tests give the same results, and
+  the CPU per request is the same.
+
 ## v0.7.0 (2026-12-24)
 
 Upgrading: Helm does not upgrade CRDs. Apply `charts/krust-gateway/crds`

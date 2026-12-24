@@ -357,6 +357,23 @@ minutes with a debug build. The 83 that fail are listed with their reason in
 | 1 | The test expects a 400 for raw spaces in the request line, which the parser accepts escaped. |
 | 4 | 922130 (a special character in a multipart part header) not matched; not yet understood. |
 
+**0.20.0** (from 0.19.0, December 2026): our three fixes apply unchanged,
+upstream has none of them yet. The engine's own corpus test (5,063) and the
+83 known failures through the proxy are the same, and so is the CPU per
+request: old and new builds in turns, median of three runs, all of CRS,
+10 KiB of cookies: 3.64 and 3.62 ms; `scope: RCE`: 1.90 and 1.93 ms.
+One behaviour changed: an XML body is no longer copied into `ARGS`
+(`SecParseXmlIntoArgs Off`, v3's default), so attributes are seen only by
+the rules that name `XML://@*`, which in CRS 4.25.0 are those of 944. Of 35
+XML bodies sent as `text/xml` and `application/soap+xml`, those with command
+injection, SQL injection or path traversal in an attribute went from 403 to
+200. ModSecurity v3.0.19 with the same rules gives the same verdict as the
+new engine on all but two: XML that does not parse, or that has a DTD with
+an external entity, which it answers 400 and we forward, before and after.
+The likely cause is rule 200002 (`REQBODY_ERROR`) of ModSecurity's
+`modsecurity.conf-recommended`, which the proxy does not load. The openappsec
+data sets below were last run with 0.19.0.
+
 ### Against ModSecurity on real traffic (to fix)
 
 The proxy and ModSecurity v3 (`owasp/modsecurity-crs` nginx image, with
@@ -389,7 +406,7 @@ To fix:
      as `%uf7c0` instead of decoding the bytes as v3 does, and
      `@detectSQLi`/`@detectXSS` gave libinjection the stand-ins' UTF-8
      (`1%A0and%A01%3D1%A0--` passed once the first was fixed). Patched on
-     branch `krust/overlong-utf8` of zentinel-modsec (from v0.19.0), used
+     branch `krust/0.20.0` of zentinel-modsec (from v0.20.0), used
      through `[patch.crates-io]` in `proxy/Cargo.toml`, to send upstream.
      Upstream's own CRS corpus test passes unchanged (5,063).
    After both, the proxy and ModSecurity give the same verdict on all
