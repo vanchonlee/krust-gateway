@@ -377,14 +377,15 @@ ones (20 from each of the 692 sites) and 208 more with an XML body, the old
 and the new engine answered every request the same, with all of CRS and with
 `scope: RCE`, at PL1.
 
-**ModSecurity v3.0.19 has moved on.** On the malicious set the proxy still
-gives ModSecurity v3.0.17's verdict on every request, but v3.0.19 blocks
-1,416 more, all path traversal (82.3% against our 77.3%): v3.0.17's
-`t:utf8toUnicode` leaves the first byte of an overlong sequence behind its
-decoded character, which breaks up `etc/passwd`, and so does our fix, which
-copies it. Its release notes list this as a way around the rules, fixed,
-among 53 security advisories. To do: the same in our fix, and a review of the
-others.
+**`t:utf8toUnicode` as in ModSecurity v3.0.19.** Our fix copied v3.0.17,
+which leaves the first byte of an overlong sequence behind its decoded
+character; that breaks up `etc/passwd`, and v3.0.19 fixed it as a way around
+the rules. So does our branch now, the same as v3.0.19 on 625 byte strings.
+It blocks 1,416 more of the malicious requests at PL1 with all of CRS (path
+traversal: 82.3%, was 77.3%) and 760 more with `scope: RCE`, and no more of
+the legitimate ones; on the malicious set every verdict is v3.0.19's. That
+release fixes 53 security advisories in all; which of the others apply to
+this engine is still to be reviewed.
 
 ### Against ModSecurity on real traffic (to fix)
 

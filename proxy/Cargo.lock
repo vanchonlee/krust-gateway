@@ -3069,7 +3069,7 @@ checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
 [[package]]
 name = "zentinel-modsec"
 version = "0.20.0"
-source = "git+https://github.com/vanchonlee/zentinel-modsec?rev=eedd69bc5015fb74effb4995dcf7fb6e09da9425#eedd69bc5015fb74effb4995dcf7fb6e09da9425"
+source = "git+https://github.com/vanchonlee/zentinel-modsec?rev=77c9d55fa0d3c0006914f290c40959d5a92dc178#77c9d55fa0d3c0006914f290c40959d5a92dc178"
 dependencies = [
  "aho-corasick",
  "base64",

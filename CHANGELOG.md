@@ -11,9 +11,13 @@ break the contract or flags.
   see the text of its elements, and only the Java rules (944) its attributes.
   Before, every rule also saw the attributes, so an attack in an XML
   attribute (`<item a=";cat /etc/passwd">`) that was denied is now
-  forwarded, as ModSecurity with the same rules forwards it. Nothing else
-  changes: the Core Rule Set's regression tests give the same results, and
+  forwarded, as ModSecurity with the same rules forwards it. The Core Rule Set's regression tests give the same results, and
   the CPU per request is the same.
+- **The WAF let some path traversal through**: `/etc/passwd` and the like
+  written with overlong UTF-8 (`etc%c0%afpasswd`) passed the rules, as with
+  ModSecurity v3.0.17. It is denied now, as with v3.0.19: 1,416 more of
+  28,314 traversal requests of a public test set, and no more of 14,048
+  legitimate ones.
 
 ## v0.7.0 (2026-12-24)
 

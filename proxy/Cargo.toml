@@ -46,4 +46,4 @@ codegen-units = 1
 [patch.crates-io]
 # Fixes not yet upstream: utf8ToUnicode, libinjection and body parsing as
 # ModSecurity v3 does them (docs/design/waf.md). Drop when released.
-zentinel-modsec = { git = "https://github.com/vanchonlee/zentinel-modsec", rev = "eedd69bc5015fb74effb4995dcf7fb6e09da9425" }
+zentinel-modsec = { git = "https://github.com/vanchonlee/zentinel-modsec", rev = "77c9d55fa0d3c0006914f290c40959d5a92dc178" }
