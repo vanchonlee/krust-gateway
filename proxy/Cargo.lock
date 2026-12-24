@@ -1019,12 +1019,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
-name = "html-escape"
-version = "0.2.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c9356095b4b41197bba32173600e1582792cda618f65d12f68e2e77d273413c5"
-
-[[package]]
 name = "http"
 version = "1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3069,7 +3063,7 @@ checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
 [[package]]
 name = "zentinel-modsec"
 version = "0.20.0"
-source = "git+https://github.com/vanchonlee/zentinel-modsec?rev=77c9d55fa0d3c0006914f290c40959d5a92dc178#77c9d55fa0d3c0006914f290c40959d5a92dc178"
+source = "git+https://github.com/vanchonlee/zentinel-modsec?rev=a3760d513a8a308c3a3798294698d60d40cfd9df#a3760d513a8a308c3a3798294698d60d40cfd9df"
 dependencies = [
  "aho-corasick",
  "base64",
@@ -3077,7 +3071,6 @@ dependencies = [
  "clap",
  "glob",
  "hex",
- "html-escape",
  "indexmap 2.14.2",
  "ipnetwork",
  "md-5",
