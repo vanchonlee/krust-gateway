@@ -17,6 +17,11 @@ Security:
 
 Changes:
 
+- **The WAF takes less CPU on long requests**: with 10 KiB of cookies,
+  0.94 ms per request with the whole rule set (was 3.54 ms on the same
+  machine) and 0.66 ms with `scope: RCE` (was 1.94 ms). Short requests take
+  as long as before. What is denied does not change. Thousands of tiny
+  arguments in one request can take half as long again.
 - A daily workflow opens a pull request when that line has a new release.
 
 ## v0.7.0 (2026-12-24)

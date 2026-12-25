@@ -359,6 +359,27 @@ minute with a debug build. The 85 that fail are listed with their reason in
 | 1 | The test expects a 400 for raw spaces in the request line, which the parser accepts escaped. |
 | 2 | A backslash in a multipart part's name: denied by 200003 (below) before the rules the tests expect. |
 
+**Each value read once** (December 2026): the engine ran every pattern rule
+on every value by itself, each with its own transformations. It now
+transforms a value once per distinct step in a phase, reads what comes out
+once for the literals the patterns cannot match without, and runs only the
+rules whose literals occur. CPU per request through the proxy, CRS 4.25.3 at
+PL1, on a 2.3 GHz core of a cloud VM (`test/waf/bench.sh` with a local backend
+and fortio, median of three rounds):
+
+| Request | All, before | All, after | RCE, before | RCE, after |
+|---|---|---|---|---|
+| 10 KiB of cookies | 3.54 ms | 0.94 ms | 1.94 ms | 0.66 ms |
+| 4 KiB of cookies | 1.73 ms | 0.57 ms | 0.96 ms | 0.38 ms |
+| `GET`, no cookies | 0.148 ms | 0.146 ms | 0.106 ms | 0.102 ms |
+| Small form | 0.161 ms | 0.169 ms | 0.118 ms | 0.114 ms |
+
+Status, matched rules and log lines were the same on all 87,244 requests of
+the openappsec sample at PL1, and on smaller samples at PL2 to PL4 and with
+`scope: RCE`. In the engine alone, 4,000 arguments of one letter take 6.9 ms
+(4.4 ms before), the only shape found that got much slower, and a profile
+compiles in 85 ms (50 ms before).
+
 **CRS 4.25.3** (from 4.25.0, December 2026): the newest patch release of the
 4.25 LTS line. 4.25.1 to 4.25.3 close ways around the rules; of those tried
 on the engine, 4.25.0 let these through and 4.25.3 denies them: `curl` and
@@ -515,10 +536,10 @@ To fix:
 3. **Default exclusions for third-party cookies.** Narrow (rule ID and
    cookie name) and on by default, with a way to turn them off; measure
    the false positive rate again with them.
-4. **Inspection time: measured, still to reduce.** Real requests carry
-   about 10 KB of cookies, which take 4.1 ms of CPU per request at PL1
-   ([above](#what-the-experiment-measured)), against about 0.25 ms without
-   cookies.
+4. **Inspection time: reduced.** Real requests carry about 10 KB of
+   cookies, which took 4.1 ms of CPU per request at PL1
+   ([above](#what-the-experiment-measured)) and take 0.94 ms since the
+   engine reads each value once.
 5. **A chunked body was not inspected: fixed.** Payloads for well-known
    RCEs (Log4Shell, Spring4Shell, Spring Cloud Function, Text4Shell,
    Confluence and Struts OGNL, PHP-CGI CVE-2024-4577, PHPUnit

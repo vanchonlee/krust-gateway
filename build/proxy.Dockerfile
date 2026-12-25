@@ -11,8 +11,8 @@ COPY proxy proxy
 # The git source is proxy/Cargo.toml's [patch.crates-io]; keep the two equal.
 RUN mkdir -p proxy/.cargo && printf '%s\n' \
       '[source.crates-io]' 'replace-with = "vendored-sources"' \
-      '[source."git+https://github.com/vanchonlee/zentinel-modsec?rev=a3760d513a8a308c3a3798294698d60d40cfd9df"]' \
-      'git = "https://github.com/vanchonlee/zentinel-modsec"' 'rev = "a3760d513a8a308c3a3798294698d60d40cfd9df"' \
+      '[source."git+https://github.com/vanchonlee/zentinel-modsec?rev=34574517b07bf7d544ab9c480f83b897be5f0ed8"]' \
+      'git = "https://github.com/vanchonlee/zentinel-modsec"' 'rev = "34574517b07bf7d544ab9c480f83b897be5f0ed8"' \
       'replace-with = "vendored-sources"' \
       '[source.vendored-sources]' 'directory = "vendor"' > proxy/.cargo/config.toml
 # One build cache per platform: amd64 and arm64 builds must not share one.

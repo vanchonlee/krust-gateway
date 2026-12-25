@@ -115,9 +115,9 @@ For a route whose clients send such bodies, exclude it:
 `exclusions: [{ruleIDs: [200003]}]`.
 
 Size the proxies for it: inspection takes CPU in proportion to the headers
-and body, most of all cookies. On a 2.1 GHz core a request took 0.25 ms
-with the whole rule set and no cookies, and 4.1 ms with 10 KiB of cookies
-(2.3 ms with `scope: RCE`), against 0.13 ms without a policy.
+and body, most of all cookies. On a 2.3 GHz core a request took 0.15 ms
+with the whole rule set and no cookies, and 0.94 ms with 10 KiB of cookies
+(0.66 ms with `scope: RCE`), against 0.06 and 0.11 ms without a policy.
 `gw_waf_inspection_duration_seconds` shows what yours take. Design,
 measurements and what other WAFs do: [design/waf.md](design/waf.md).
 
