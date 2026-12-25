@@ -11,6 +11,12 @@
 //! whose profile did not compile is answered 503: a request is never
 //! forwarded with fewer rules than its policy asks for.
 //!
+//! The rules can change while the proxy runs: [`crate::waf_bundle`] fetches
+//! signed ones and hands them to [`try_out`], which compiles every profile
+//! with them and compares their verdicts with those of the rules in force
+//! ([`compare`]), and to [`enforce`], which puts them in force. A request
+//! uses one set of rules from start to end.
+//!
 //! A panic in the rules engine is caught where the engine is called: one
 //! while compiling a profile leaves that profile out (its rules are answered
 //! 503, as any profile that did not compile), and one while inspecting a
@@ -36,13 +42,23 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
+use arc_swap::ArcSwapOption;
+use bytes::Bytes;
 use gw_model::v1alpha1::{HttpRouteTable, WafExclusion, WafProfile, WafScope, WafTechnology};
 use log::{debug, error, info, log_enabled, warn};
 use pingora::prelude::*;
+use zentinel_modsec::engine::phase::Phase;
+use zentinel_modsec::engine::ruleset::CompiledRule;
+use zentinel_modsec::parser::OperatorName;
 use zentinel_modsec::{ModSecurity, Transaction};
+
+use crate::limit;
+use crate::metrics::{METRICS, labels};
 
 /// The longest body the rules see: what Pingora keeps of a request body to
 /// send it again, and so what it can still forward after reading it.
@@ -127,55 +143,339 @@ pub struct Inspection {
     pub body_skipped: Option<&'static str>,
     /// Time spent running the rules, not waiting for the body.
     pub engine_time: Duration,
+    /// Every rule ran: the request was not denied by its headers alone, nor
+    /// left for its body's length or a panic.
+    complete: bool,
+    /// The body was read, and is in Pingora's buffer.
+    body_read: bool,
+}
+
+/// A profile that some configuration names, compiled with the rules in force
+/// and, while others are tried out, with those too. Configurations share it,
+/// so new rules reach every one of them.
+pub struct Slot {
+    profile: WafProfile,
+    /// None when it did not compile.
+    active: ArcSwapOption<Waf>,
+    trial: ArcSwapOption<Waf>,
+}
+
+impl Slot {
+    /// The profile with the rules in force.
+    pub fn active(&self) -> Option<Arc<Waf>> {
+        self.active.load_full()
+    }
+
+    /// The profile with the rules being tried out, if any are.
+    pub fn trial(&self) -> Option<Arc<Waf>> {
+        self.trial.load_full()
+    }
 }
 
 /// The profiles of a configuration, by name.
 #[derive(Default)]
-pub struct Profiles(HashMap<String, Arc<Waf>>);
+pub struct Profiles(HashMap<String, Arc<Slot>>);
 
 impl Profiles {
     /// Compiles the profiles the tables name that `previous` does not have.
-    /// One that does not compile is left out, and logged.
+    /// One that does not compile is logged, and tried again with the next
+    /// configuration or rules.
     pub fn build(tables: &[HttpRouteTable], previous: &Profiles) -> Profiles {
-        Self::build_with(tables, previous, |p| crs().and_then(|crs| Waf::compile(p, crs)))
+        // Held until the profiles are registered, so that none misses rules
+        // that change meanwhile.
+        let mut rules = rule_sets();
+        let named = tables.iter().flat_map(|t| &t.rules).any(|r| r.waf.is_some());
+        // Not read, nor its absence logged, until a profile needs it.
+        let active = if named { rules.active() } else { Err(String::new()) };
+        let trial = rules.trial.clone();
+        let out = Self::build_with(
+            tables,
+            previous,
+            |p| active.as_ref().map_err(Clone::clone).and_then(|crs| Waf::compile(p, crs)),
+            trial.as_ref().map(|crs| |p: &WafProfile| Waf::compile(p, crs)),
+        );
+        rules.live.retain(|s| s.strong_count() > 0);
+        for slot in out.0.values() {
+            if !rules.live.iter().any(|s| std::ptr::eq(s.as_ptr(), Arc::as_ptr(slot))) {
+                rules.live.push(Arc::downgrade(slot));
+            }
+        }
+        out
     }
 
     fn build_with(
         tables: &[HttpRouteTable],
         previous: &Profiles,
         compile: impl Fn(&WafProfile) -> Result<Arc<Waf>, String>,
+        compile_trial: Option<impl Fn(&WafProfile) -> Result<Arc<Waf>, String>>,
     ) -> Profiles {
         let mut out = HashMap::new();
         for p in tables.iter().flat_map(|t| &t.rules).filter_map(|r| r.waf.as_ref()) {
             if out.contains_key(&p.name) {
                 continue;
             }
-            let waf = match previous.0.get(&p.name) {
-                Some(w) => Some(w.clone()),
-                None => guarded(|| compile(p))
-                    .unwrap_or_else(|| Err("the rules engine panicked".into()))
-                    .inspect_err(|e| error!("waf profile {}: {e}", p.name))
-                    .ok(),
-            };
-            if let Some(w) = waf {
-                out.insert(p.name.clone(), w);
+            let slot = previous.0.get(&p.name).cloned().unwrap_or_else(|| {
+                Arc::new(Slot { profile: p.clone(), active: ArcSwapOption::empty(), trial: ArcSwapOption::empty() })
+            });
+            let log = |e: &String| error!("waf profile {}: {e}", p.name);
+            if slot.active.load().is_none() {
+                slot.active.store(caught(|| compile(p)).inspect_err(log).ok());
             }
+            if let Some(compile) = &compile_trial
+                && slot.trial.load().is_none()
+            {
+                slot.trial.store(caught(|| compile(p)).inspect_err(log).ok());
+            }
+            out.insert(p.name.clone(), slot);
         }
         Profiles(out)
     }
 
-    pub fn get(&self, name: &str) -> Option<&Arc<Waf>> {
+    pub fn get(&self, name: &str) -> Option<&Arc<Slot>> {
         self.0.get(name)
     }
 
-    pub fn len(&self) -> usize {
-        self.0.len()
+    /// How many sets of compiled rules the profiles hold.
+    pub fn compiled(&self) -> usize {
+        compiled(self.0.values())
+    }
+}
+
+fn compiled<'a>(slots: impl Iterator<Item = &'a Arc<Slot>>) -> usize {
+    slots.map(|s| usize::from(s.active.load().is_some()) + usize::from(s.trial.load().is_some())).sum()
+}
+
+/// A profile, and what came of compiling it with some rules.
+type Compiled = (Arc<Slot>, Option<Arc<Waf>>);
+
+/// The rules the profiles are compiled with.
+#[derive(Default)]
+struct RuleSets {
+    /// The rules in force; None until they are needed.
+    active: Option<Arc<Crs>>,
+    /// Rules being tried out.
+    trial: Option<Arc<Crs>>,
+    /// The profiles of every configuration in use.
+    live: Vec<Weak<Slot>>,
+}
+
+fn rule_sets() -> MutexGuard<'static, RuleSets> {
+    static RULES: LazyLock<Mutex<RuleSets>> = LazyLock::new(Mutex::default);
+    RULES.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl RuleSets {
+    /// The rules in force: the image's, unless others were put in force.
+    fn active(&mut self) -> Result<Arc<Crs>, String> {
+        if let Some(crs) = &self.active {
+            return Ok(crs.clone());
+        }
+        let crs = Arc::new(Crs::read(&image_dir())?);
+        info!("waf: Core Rule Set in {}, {} rules for some technology", crs.dir.display(), crs.technologies.len());
+        self.active = Some(crs.clone());
+        self.report();
+        Ok(crs)
+    }
+
+    fn slots(&self) -> Vec<Arc<Slot>> {
+        self.live.iter().filter_map(Weak::upgrade).collect()
+    }
+
+    /// Every live profile compiled with `crs`. An error if one that works
+    /// with the rules in force does not compile: its routes would be
+    /// answered 503.
+    fn compile(&self, crs: &Arc<Crs>) -> Result<Vec<Compiled>, String> {
+        let tried = self.trial.as_ref().is_some_and(|t| Arc::ptr_eq(t, crs));
+        let mut out = Vec::new();
+        for slot in self.slots() {
+            let waf = match slot.trial().filter(|_| tried) {
+                Some(w) => Some(w),
+                // Patterns are compiled when they are first used: the probe
+                // does that here rather than on the first requests.
+                None => match caught(|| Waf::compile(&slot.profile, crs).and_then(|w| w.probe().map(|_| w))) {
+                    Ok(w) => Some(w),
+                    Err(e) if slot.active.load().is_some() => return Err(format!("waf profile {}: {e}", slot.profile.name)),
+                    Err(_) => None,
+                },
+            };
+            out.push((slot, waf));
+        }
+        Ok(out)
+    }
+
+    /// Drops the rules being tried out.
+    fn end_trial(&mut self) {
+        self.trial = None;
+        for slot in self.slots() {
+            slot.trial.store(None);
+        }
+    }
+
+    /// Tells the metrics which rules there are, and the in-flight limit how
+    /// much memory they take.
+    fn report(&self) {
+        let sets = [("active", &self.active), ("trial", &self.trial)];
+        METRICS.set_waf_rule_sets(
+            sets.into_iter()
+                .filter_map(|(state, crs)| {
+                    let crs = crs.as_ref()?;
+                    let source = if crs.extracted.is_some() { "bundle" } else { "image" };
+                    Some((labels(&[("state", state), ("source", source), ("version", &crs.version)]), crs.created))
+                })
+                .collect(),
+        );
+        limit::set_waf_profiles(compiled(self.slots().iter()));
+    }
+}
+
+/// Compiles every profile with `crs` next to the rules in force, for
+/// [`compare`]. On an error nothing changes.
+pub fn try_out(crs: Arc<Crs>) -> Result<(), String> {
+    let mut rules = rule_sets();
+    let wafs = rules.compile(&crs)?;
+    rules.end_trial();
+    for (slot, waf) in wafs {
+        slot.trial.store(waf);
+    }
+    rules.trial = Some(crs);
+    rules.report();
+    Ok(())
+}
+
+/// Puts `crs` in force for every profile, and ends a trial. On an error
+/// nothing changes.
+pub fn enforce(crs: Arc<Crs>) -> Result<(), String> {
+    let mut rules = rule_sets();
+    let wafs = rules.compile(&crs)?;
+    rules.end_trial();
+    for (slot, waf) in wafs {
+        slot.active.store(waf);
+    }
+    rules.active = Some(crs);
+    rules.report();
+    Ok(())
+}
+
+/// Ends a trial without putting its rules in force.
+pub fn drop_trial() {
+    let mut rules = rule_sets();
+    rules.end_trial();
+    rules.report();
+}
+
+/// Whether rules do what any must, before they are used at all: every
+/// pattern can match, a plain request passes, and a SQL injection does not.
+/// Compiling them does not show that they deny everything, or nothing.
+pub fn check(crs: &Crs) -> Result<(), String> {
+    let profile = WafProfile { name: "check".into(), paranoia_level: 1, ..Default::default() };
+    caught(|| {
+        let waf = Waf::compile(&profile, crs)?;
+        if let Some(id) = waf.dead_rule() {
+            return Err(format!("rule {id}: a regular expression the engine cannot compile"));
+        }
+        let [plain, attack] = waf.probe()?;
+        if plain != Verdict::Pass {
+            return Err("the rules deny a plain request".into());
+        }
+        if !matches!(attack, Verdict::Deny { .. }) {
+            return Err("the rules let a SQL injection through".into());
+        }
+        Ok(())
+    })
+}
+
+/// A request to run the rules being tried out on.
+struct Compared {
+    waf: Arc<Waf>,
+    req: RequestHeader,
+    original: Option<http::Uri>,
+    client: Option<SocketAddr>,
+    port: u16,
+    body: Option<Bytes>,
+    denied: bool,
+}
+
+/// Requests waiting for [`compare`]'s thread; at most [`MAX_COMPARED`].
+static COMPARED: AtomicUsize = AtomicUsize::new(0);
+const MAX_COMPARED: usize = 64;
+/// How long that thread rests after a request, times what it took: rules
+/// being tried out take at most a tenth of a core, whatever the traffic.
+const COMPARE_REST: u32 = 9;
+
+/// Runs the rules being tried out on a request that those in force have
+/// decided, on a thread of its own: the request does not wait for it, and
+/// nothing comes of it but metrics and log lines. While that thread is busy
+/// requests are left out.
+pub fn compare(waf: Arc<Waf>, session: &Session, port: u16, original: Option<&http::Uri>, i: &Inspection) {
+    static QUEUE: LazyLock<Sender<Compared>> = LazyLock::new(|| {
+        let (tx, rx) = channel::<Compared>();
+        std::thread::Builder::new()
+            .name("waf-trial".into())
+            .spawn(move || {
+                for c in rx {
+                    let start = Instant::now();
+                    c.run();
+                    let took = start.elapsed();
+                    drop(c);
+                    COMPARED.fetch_sub(1, Relaxed);
+                    std::thread::sleep(took * COMPARE_REST);
+                }
+            })
+            .expect("thread to try out WAF rules");
+        tx
+    });
+    // Rules in force that stopped at the headers left the body unread: what
+    // others would have made of the request is not known.
+    if !i.complete {
+        return;
+    }
+    if COMPARED.fetch_add(1, Relaxed) >= MAX_COMPARED {
+        COMPARED.fetch_sub(1, Relaxed);
+        return;
+    }
+    let compared = Compared {
+        waf,
+        req: session.req_header().clone(),
+        original: original.cloned(),
+        client: session.client_addr().and_then(|a| a.as_inet()).copied(),
+        port,
+        body: i.body_read.then(|| session.as_ref().get_retry_buffer()).flatten(),
+        denied: matches!(i.verdict, Verdict::Deny { .. }),
+    };
+    // The thread lives as long as the process.
+    let _ = QUEUE.send(compared);
+}
+
+impl Compared {
+    fn run(&self) {
+        let run = || self.waf.run(&self.req, self.original.as_ref(), self.client, self.port, self.body.as_deref());
+        let result = match guarded(run) {
+            None => "error",
+            Some((Verdict::Deny { .. }, rules)) if !self.denied => {
+                info!("waf trial: would newly deny {} {}: rules {}", self.req.method, self.req.uri.path(), rules.join(","));
+                "newly_denied"
+            }
+            Some((Verdict::Pass, _)) if self.denied => {
+                info!("waf trial: would no longer deny {} {}", self.req.method, self.req.uri.path());
+                "no_longer_denied"
+            }
+            Some(_) => "same",
+        };
+        METRICS.waf_trial_requests.with(&labels(&[("result", result)])).inc();
     }
 }
 
 /// The Core Rule Set on disk.
-struct Crs {
+pub struct Crs {
     dir: PathBuf,
+    /// Set for rules from a bundle: their directory, deleted with this.
+    extracted: Option<Extracted>,
+    /// What the metrics call it: the Core Rule Set's version for the
+    /// image's, the publisher's for a bundle.
+    version: String,
+    /// When its bundle was signed, in seconds since the epoch; 0 for the
+    /// image's.
+    created: u64,
     /// The technologies of each rule that has some.
     technologies: BTreeMap<u32, Vec<WafTechnology>>,
     /// The rules scope RCE leaves out.
@@ -185,20 +485,39 @@ struct Crs {
     unicode_map: bool,
 }
 
-/// The Core Rule Set, read once.
-fn crs() -> Result<&'static Crs, String> {
-    static CRS: OnceLock<Result<Crs, String>> = OnceLock::new();
-    CRS.get_or_init(|| {
-        let dir = PathBuf::from(std::env::var("GW_WAF_CRS_DIR").unwrap_or_else(|_| CRS_DIR.into()));
-        let crs = Crs::read(&dir)?;
-        info!("waf: Core Rule Set in {}, {} rules for some technology", dir.display(), crs.technologies.len());
-        Ok(crs)
-    })
-    .as_ref()
-    .map_err(Clone::clone)
+/// A directory that is deleted when its rules are no longer used: the
+/// engine reads files only while it compiles.
+pub struct Extracted(pub PathBuf);
+
+impl Drop for Extracted {
+    fn drop(&mut self) {
+        if let Err(e) = std::fs::remove_dir_all(&self.0) {
+            warn!("waf: delete {}: {e}", self.0.display());
+        }
+    }
+}
+
+/// Where the proxy image has its rules.
+pub fn image_dir() -> PathBuf {
+    std::env::var_os("GW_WAF_CRS_DIR").map_or_else(|| CRS_DIR.into(), PathBuf::from)
+}
+
+/// The Core Rule Set version of a directory of rules, as
+/// build/fetch-crs.sh writes it.
+pub fn crs_version(dir: &Path) -> Option<String> {
+    std::fs::read_to_string(dir.join("VERSION")).ok().map(|v| v.trim().to_string())
 }
 
 impl Crs {
+    /// The rules of a bundle, written to `dir`.
+    pub fn from_bundle(dir: Extracted, version: String, created: u64) -> Result<Crs, String> {
+        let mut crs = Crs::read(&dir.0)?;
+        crs.extracted = Some(dir);
+        crs.version = version;
+        crs.created = created;
+        Ok(crs)
+    }
+
     fn read(dir: &Path) -> Result<Crs, String> {
         let rules = dir.join("rules");
         let mut technologies = BTreeMap::new();
@@ -221,7 +540,8 @@ impl Crs {
             warn!("waf: no unicode.mapping in {}: %u escapes of full-width characters are not mapped", dir.display());
         }
         rce_out.sort_unstable();
-        Ok(Crs { dir: dir.to_path_buf(), technologies, rce_out, unicode_map })
+        let version = crs_version(dir).unwrap_or_else(|| "unknown".into());
+        Ok(Crs { dir: dir.to_path_buf(), extracted: None, version, created: 0, technologies, rce_out, unicode_map })
     }
 }
 
@@ -318,7 +638,7 @@ impl Waf {
         let failed = |session: &Session, engine_time| {
             let req = session.req_header();
             warn!("waf: the rules engine panicked on {} {}", req.method, req.uri.path());
-            Ok(Inspection { verdict: Verdict::Failed, matched: Vec::new(), body_skipped: None, engine_time })
+            Ok(Inspection { verdict: Verdict::Failed, matched: Vec::new(), body_skipped: None, engine_time, complete: false, body_read: false })
         };
         let Some((mut tx, early)) = guarded(|| {
             let tx = self.head(session.req_header(), original, client, port);
@@ -330,7 +650,7 @@ impl Waf {
         let mut engine_time = start.elapsed();
         if let Some(verdict) = early {
             log_matches(&tx);
-            return Ok(Inspection { verdict, matched: matched(&tx), body_skipped: None, engine_time });
+            return Ok(Inspection { verdict, matched: matched(&tx), body_skipped: None, engine_time, complete: false, body_read: false });
         }
         let req = session.req_header();
         let length = req
@@ -344,6 +664,7 @@ impl Waf {
             .and_then(|v| v.to_str().ok())
             .is_some_and(|v| v.get(..16).is_some_and(|p| p.eq_ignore_ascii_case("application/grpc")));
         let mut body_skipped = None;
+        let mut body_read = false;
         if !session.as_mut().is_body_empty() {
             let read = match length {
                 Some(l) if l <= BODY_LIMIT => true,
@@ -359,6 +680,7 @@ impl Waf {
                 None => true,
             };
             if read {
+                body_read = true;
                 session.as_mut().enable_retry_buffering();
                 // After a panic the rest of the body is still read, so
                 // that all of it is in the buffer to forward.
@@ -391,7 +713,54 @@ impl Waf {
             return failed(session, engine_time + start.elapsed());
         };
         engine_time += start.elapsed();
-        Ok(Inspection { verdict, matched: matched(&tx), body_skipped, engine_time })
+        Ok(Inspection { verdict, matched: matched(&tx), body_skipped, engine_time, complete: true, body_read })
+    }
+
+    /// A rule whose pattern is not one, or uses what the engine's regular
+    /// expressions do not have (look-around, back-references). The engine
+    /// loads it as a rule that never matches, and only logs that.
+    fn dead_rule(&self) -> Option<&str> {
+        let rules = Phase::ALL.iter().flat_map(|&p| self.engine.ruleset().rules_for_phase(p));
+        let dead = |r: &&CompiledRule| {
+            r.operator_spec.name == OperatorName::Rx && !r.operand_has_macro && r.operator.name() == "noMatch"
+        };
+        // The later rules of a chain have no ID.
+        rules.into_iter().find(dead).map(|r| r.id.as_deref().unwrap_or("in a chain"))
+    }
+
+    /// The verdicts on a plain request and on a SQL injection.
+    fn probe(&self) -> Result<[Verdict; 2], String> {
+        let verdict = |target: &str| -> Result<Verdict, String> {
+            let mut req = RequestHeader::build("GET", target.as_bytes(), None).map_err(|e| e.to_string())?;
+            for (n, v) in [("host", "www.example.com"), ("user-agent", "Mozilla/5.0"), ("accept", "*/*"), ("cookie", "id=a1")] {
+                req.insert_header(n, v).map_err(|e| e.to_string())?;
+            }
+            Ok(self.run(&req, None, None, 80, None).0)
+        };
+        Ok([verdict("/products?category=books")?, verdict("/?id=1%20UNION%20SELECT%20password%20FROM%20users--")?])
+    }
+
+    /// Runs the rules on a request whose body, if they are to see it, is
+    /// at hand: the verdict, and the rules that matched.
+    fn run(
+        &self,
+        req: &RequestHeader,
+        original: Option<&http::Uri>,
+        client: Option<SocketAddr>,
+        port: u16,
+        data: Option<&[u8]>,
+    ) -> (Verdict, Vec<String>) {
+        let mut tx = self.head(req, original, client, port);
+        if let Some(v) = verdict(&tx) {
+            return (v, matched(&tx));
+        }
+        if let Some(data) = data
+            && tx.append_request_body(data).is_err()
+        {
+            return (Verdict::Failed, Vec::new());
+        }
+        let v = body(&mut tx);
+        (v, matched(&tx))
     }
 
     /// Phase 1: the request line and headers.
@@ -425,7 +794,7 @@ impl Waf {
 }
 
 fn too_large(engine_time: Duration) -> Inspection {
-    Inspection { verdict: Verdict::TooLarge, matched: Vec::new(), body_skipped: None, engine_time }
+    Inspection { verdict: Verdict::TooLarge, matched: Vec::new(), body_skipped: None, engine_time, complete: false, body_read: false }
 }
 
 /// Phase 2: the body, if it was appended, and the arguments.
@@ -440,6 +809,11 @@ fn body(tx: &mut Transaction) -> Verdict {
 /// profile it was working on, not the thread that called it.
 fn guarded<T>(f: impl FnOnce() -> T) -> Option<T> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).ok()
+}
+
+/// [`guarded`], with a panic as an error like any other.
+fn caught<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    guarded(f).unwrap_or_else(|| Err("the rules engine panicked".into()))
 }
 
 /// The IDs of the rules that matched, each once, in order.
@@ -578,9 +952,19 @@ fn exclusion(d: &mut String, e: &WafExclusion) -> Result<(), String> {
     Ok(())
 }
 
+/// Held by tests that change the rules, which are the process's.
+#[cfg(test)]
+pub static TEST_RULES: Mutex<()> = Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The Core Rule Set GW_WAF_CRS_DIR names, read once.
+    fn crs() -> Result<&'static Crs, String> {
+        static CRS: LazyLock<Result<Crs, String>> = LazyLock::new(|| Crs::read(&image_dir()));
+        CRS.as_ref().map_err(Clone::clone)
+    }
 
     const RULES: &str = r#"
 SecRuleEngine On
@@ -656,6 +1040,9 @@ SecRule ARGS "@rx e" "id:941100,phase:2,tag:'attack-xss'"
     fn crs_of(text: &str) -> Crs {
         Crs {
             dir: "/crs".into(),
+            extracted: None,
+            version: "test".into(),
+            created: 0,
             technologies: rule_technologies(text).into_iter().collect(),
             rce_out: rce_removed(text),
             unicode_map: false,
@@ -821,19 +1208,89 @@ SecRule ARGS:a "@streq 4" "id:4,phase:1,pass,log"
             }
         };
         let tables = [table(&["a", "b", ""]), table(&["a", "broken", "panics"])];
-        let first = Profiles::build_with(&tables, &Profiles::default(), compile);
+        let no_trial = None::<fn(&WafProfile) -> Result<Arc<Waf>, String>>;
+        let active = |p: &Profiles, name: &str| p.get(name).and_then(|s| s.active());
+        let first = Profiles::build_with(&tables, &Profiles::default(), compile, no_trial);
         assert_eq!(*compiled.borrow(), ["a", "b", "broken", "panics"]);
-        assert!(first.get("a").is_some() && first.get("b").is_some());
-        // Left out: their rules answer 503. The panic stays here, rather
+        assert!(active(&first, "a").is_some() && active(&first, "b").is_some());
+        // Not compiled: their rules answer 503. The panic stays here, rather
         // than stopping the xDS thread.
-        assert!(first.get("broken").is_none() && first.get("panics").is_none());
+        assert!(active(&first, "broken").is_none() && active(&first, "panics").is_none());
+        assert_eq!(first.compiled(), 2);
 
         compiled.borrow_mut().clear();
-        let second = Profiles::build_with(&[table(&["a", "c"])], &first, compile);
+        let second = Profiles::build_with(&[table(&["a", "c"])], &first, compile, no_trial);
         assert_eq!(*compiled.borrow(), ["c"]);
-        assert!(Arc::ptr_eq(first.get("a").unwrap(), second.get("a").unwrap()));
+        assert!(Arc::ptr_eq(&active(&first, "a").unwrap(), &active(&second, "a").unwrap()));
         // No longer named: dropped.
         assert!(second.get("b").is_none());
+
+        // While rules are tried out, each profile is compiled with them too.
+        compiled.borrow_mut().clear();
+        let third = Profiles::build_with(&[table(&["a", "d"])], &second, compile, Some(compile));
+        assert_eq!(*compiled.borrow(), ["a", "d", "d"]);
+        assert!(third.get("a").unwrap().trial().is_some());
+        assert_eq!(third.compiled(), 4);
+    }
+
+    /// Rules for a rule set on disk, in a directory of its own.
+    fn rules_on_disk(name: &str, custom: &str) -> Arc<Crs> {
+        let dir = std::env::temp_dir().join(format!("gw-waf-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(dir.join("rules")).unwrap();
+        std::fs::write(dir.join("crs-setup.conf"), "").unwrap();
+        std::fs::write(dir.join("rules/REQUEST-942.conf"), format!("{TAGGED}{custom}")).unwrap();
+        Arc::new(Crs::from_bundle(Extracted(dir), name.into(), 1).unwrap())
+    }
+
+    /// New rules reach the profiles of the configuration in use, all or
+    /// none, and their files go when they do.
+    #[test]
+    fn rules_change_under_a_configuration() {
+        let _rules = TEST_RULES.lock().unwrap_or_else(|e| e.into_inner());
+        let deny_header = |v: &str, id: u32| format!("SecRule REQUEST_HEADERS:X \"@streq {v}\" \"id:{id},phase:1,deny\"\n");
+        let req = |v: &str| request("GET", "/", &[("Host", "a.example"), ("X", v)]);
+        let old = rules_on_disk("old", &deny_header("old", 9500001));
+        let old_dir = old.dir.clone();
+        enforce(old).unwrap();
+        let profiles = Profiles::build(&[table(&["a", "b"])], &Profiles::default());
+        let slot = profiles.get("a").unwrap();
+        assert!(matches!(run(&slot.active().unwrap(), &req("old"), b""), Verdict::Deny { .. }));
+
+        let new = rules_on_disk("new", &deny_header("new", 9500002));
+        try_out(new.clone()).unwrap();
+        assert_eq!(run(&slot.active().unwrap(), &req("new"), b""), Verdict::Pass, "only tried out");
+        let trial = slot.trial().unwrap();
+        assert!(matches!(run(&trial, &req("new"), b""), Verdict::Deny { .. }));
+        // A profile that comes during the trial takes part in it.
+        let profiles = Profiles::build(&[table(&["a", "c"])], &profiles);
+        assert!(profiles.get("c").unwrap().trial().is_some());
+
+        enforce(new).unwrap();
+        let slot = profiles.get("a").unwrap();
+        assert!(slot.trial().is_none());
+        assert!(Arc::ptr_eq(&slot.active().unwrap(), &trial), "not compiled again");
+        assert_eq!(run(&slot.active().unwrap(), &req("old"), b""), Verdict::Pass);
+        assert!(!old_dir.exists());
+
+        let broken = rules_on_disk("broken", "SecRule ARGS \"@noSuchOperator x\" \"id:9500003,phase:1,deny\"\n");
+        let broken_dir = broken.dir.clone();
+        assert!(try_out(broken.clone()).is_err() && enforce(broken).is_err());
+        assert!(Arc::ptr_eq(&profiles.get("a").unwrap().active().unwrap(), &trial), "kept");
+        assert!(!broken_dir.exists());
+    }
+
+    #[test]
+    fn checks_that_rules_deny_attacks_and_nothing_else() {
+        // The engine's rules alone: a SQL injection passes.
+        let e = check(&rules_on_disk("nothing", "")).unwrap_err();
+        assert!(e.contains("SQL injection"), "{e}");
+        let e = check(&rules_on_disk("everything", "SecAction \"id:9500004,phase:1,deny\"\n")).unwrap_err();
+        assert!(e.contains("plain request"), "{e}");
+        // A look-behind, which ModSecurity's PCRE has.
+        let e = check(&rules_on_disk("dead", "SecRule ARGS \"@rx (?<=a)b\" \"id:9500005,phase:2,deny\"\n")).unwrap_err();
+        assert!(e.contains("rule 9500005"), "{e}");
+        let Ok(crs) = crs() else { return };
+        check(crs).unwrap();
     }
 
     #[test]

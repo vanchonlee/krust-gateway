@@ -3,9 +3,12 @@ package controller
 import (
 	"fmt"
 	"maps"
+	"math"
 	"strconv"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
 
@@ -33,7 +36,18 @@ type proxySettings struct {
 
 	// waf: WAFPolicies apply (spec.waf is set).
 	waf bool
+	// wafBundle is where the proxies get newer rules from; nil for the
+	// image's only.
+	wafBundle *paramsv1.WAFBundle
 }
+
+// The volume for WAF rules the proxies fetched. It holds the rules in force,
+// those being tried out and those just fetched, each at most 32 MiB, and two
+// bundles of at most 8 MiB: a pod over the limit would be evicted.
+const (
+	wafBundleDir  = "/var/cache/krust-gateway/waf"
+	wafBundleSize = "256Mi"
+)
 
 // escapedSlashesWords are GW_ESCAPED_SLASHES for each action.
 var escapedSlashesWords = map[paramsv1.PathEscapedSlashAction]string{
@@ -53,6 +67,31 @@ func (s *proxySettings) pathEnv() []corev1.EnvVar {
 		env = append(env, corev1.EnvVar{Name: "GW_MERGE_SLASHES", Value: strconv.FormatBool(!*s.disableMergeSlashes)})
 	}
 	return env
+}
+
+// wafEnv tells the proxy where to get WAF rules from, where parameters say.
+func (s *proxySettings) wafEnv() []corev1.EnvVar {
+	b := s.wafBundle
+	if b == nil {
+		return nil
+	}
+	env := []corev1.EnvVar{
+		{Name: "GW_WAF_BUNDLE_URL", Value: b.URL},
+		{Name: "GW_WAF_BUNDLE_KEYS", Value: strings.Join(b.PublicKeys, ",")},
+		{Name: "GW_WAF_BUNDLE_DIR", Value: wafBundleDir},
+	}
+	if b.PollInterval != nil {
+		env = append(env, corev1.EnvVar{Name: "GW_WAF_BUNDLE_POLL_SECONDS", Value: seconds(b.PollInterval)})
+	}
+	if b.TrialPeriod != nil {
+		env = append(env, corev1.EnvVar{Name: "GW_WAF_TRIAL_SECONDS", Value: seconds(b.TrialPeriod)})
+	}
+	return env
+}
+
+// seconds is a duration in whole seconds, rounded up.
+func seconds(d *metav1.Duration) string {
+	return strconv.FormatInt(int64(math.Ceil(d.Seconds())), 10)
 }
 
 // defaultSettings are the controller's flags.
@@ -108,6 +147,9 @@ func (s *proxySettings) apply(p *paramsv1.GatewayParametersSpec) {
 	}
 	if p.WAF != nil {
 		s.waf = true
+		if p.WAF.Bundle != nil {
+			s.wafBundle = p.WAF.Bundle
+		}
 	}
 	if path := p.Path; path != nil {
 		if path.EscapedSlashesAction != nil {

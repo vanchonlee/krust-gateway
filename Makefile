@@ -32,7 +32,7 @@ lint: tools
 test: crs
 	go -C controller test ./...
 	cargo test $(MANIFEST)
-	GW_WAF_CRS_DIR=$(CURDIR)/build/crs cargo test $(MANIFEST) -p gw-proxy --features waf waf::
+	GW_WAF_CRS_DIR=$(CURDIR)/build/crs cargo test $(MANIFEST) -p gw-proxy --features waf waf
 
 # The OWASP Core Rule Set the proxy image ships, pinned (build/crs).
 crs:
@@ -47,11 +47,12 @@ e2e-local: build
 	test/local/run.sh
 
 # The WAF through a proxy built with it (test/waf): what it denies and
-# forwards, then the Core Rule Set's regression tests against the list of
-# known failures, then test/local with that proxy and no WAF policy: the
-# waf feature changes nothing for routes without one.
+# forwards, rules that change while it runs, the Core Rule Set's regression
+# tests against the list of known failures, then test/local with that proxy
+# and no WAF policy: the waf feature changes nothing for routes without one.
 e2e-waf: build crs
 	test/waf/e2e.sh
+	test/waf/bundle.sh
 	test/waf/crs-regression.sh
 	PROXY=proxy/target/waf/debug/gw-proxy test/local/run.sh
 

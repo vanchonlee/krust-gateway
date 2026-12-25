@@ -4,6 +4,23 @@ All notable changes are listed here. The project follows
 [Semantic Versioning](https://semver.org/); before 1.0, minor versions may
 break the contract or flags.
 
+## Unreleased
+
+Upgrading: apply `charts/krust-gateway/crds` before using
+`spec.waf.bundle`; Helm does not upgrade CRDs.
+
+Added (experimental):
+
+- **WAF rules updated without a restart.** With
+  `GatewayParameters.spec.waf.bundle` the proxies fetch signed rule bundles
+  over HTTP(S) and put them in force while they run: a newer Core Rule Set,
+  or a rule of your own against a new CVE. New rules are first tried out
+  for an hour next to the old ones, with the differences logged and
+  counted; an urgent bundle skips that. A bundle that is not signed by one
+  of your keys, is older than the rules in use or whose rules do not work
+  is refused. `gw-waf-bundle` makes the keys and the bundles
+  ([configuration](docs/configuration.md#rules-updated-without-a-restart)).
+
 ## v0.7.0 (2026-12-24)
 
 Upgrading: Helm does not upgrade CRDs. Apply `charts/krust-gateway/crds`
