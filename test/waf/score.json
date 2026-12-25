@@ -49,7 +49,7 @@
    "requests": 1769
   },
   "nuclei": {
-   "denied": 2338,
+   "denied": 2339,
    "requests": 3246
   },
   "openappsec/cmdexe": {
@@ -131,7 +131,7 @@
    "requests": 1769
   },
   "nuclei": {
-   "denied": 1277,
+   "denied": 1278,
    "requests": 3246
   },
   "openappsec/cmdexe": {

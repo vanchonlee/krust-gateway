@@ -11,6 +11,7 @@ on:
       - build/waf-rules/**
       - proxy/Cargo.lock
       - proxy/crates/gw-proxy/src/waf.rs
+      - test/waf/cve/**
       - test/waf/score*
       - .github/workflows/waf-score.yaml
   workflow_dispatch:
