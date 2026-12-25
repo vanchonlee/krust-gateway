@@ -1,6 +1,6 @@
 # Design: WAF rules updated while the proxy runs
 
-Status: experimental.
+Status: experimental, released in v0.8.0.
 
 ## Goal
 
