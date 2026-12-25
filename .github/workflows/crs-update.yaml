@@ -59,8 +59,10 @@ jobs:
 
           - [Release notes](https://github.com/coreruleset/coreruleset/releases/tag/v$new): look for new rules that are off by default, and for changed false positives.
           - ci runs the rule set's own regression tests through the proxy. A new test that fails needs a fix, or a line with its reason in \`test/waf/crs-known-failures.txt\`.
+          - waf-score fails when the new rules change what is denied. If the change is fine, commit the \`score.json\` and \`score-missed.txt\` of its artifact to \`test/waf\`.
           - Add the version to \`CHANGELOG.md\`.
           BODY
           gh pr create --base "$BASE" --head "$branch" --title "waf: Core Rule Set $new" --body-file "$RUNNER_TEMP/body.md"
-          # A pull request opened with this token does not start ci by itself.
+          # A pull request opened with this token does not start them by itself.
           gh workflow run ci.yaml --ref "$branch"
+          gh workflow run waf-score.yaml --ref "$branch"

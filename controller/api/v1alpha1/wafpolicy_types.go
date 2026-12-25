@@ -85,7 +85,7 @@ type WAFPolicySpec struct {
 	// paranoia level. RCE runs the rules against remote code execution
 	// (command, PHP, Java and generic code injection, Log4Shell), the
 	// content type check and the path traversal rules that stop the same
-	// exploits, and allows text/plain bodies (browser beacons); it does not
+	// exploits, and does not look into text/plain bodies; it does not
 	// look for SQL injection, XSS or file inclusion, and denies far fewer
 	// clean requests. Default All.
 	//

@@ -113,3 +113,8 @@
 # before the Core Rule Set's rules run.
 920120-41  denied by 200003 first
 920121-7   denied by 200003 first
+
+# The proxy allows text/plain, which browsers' beacons send, and reads its
+# body as a form for the other rules (waf.rs).
+920420-14  proxy: text/plain is allowed
+920420-15  proxy: text/plain is allowed
