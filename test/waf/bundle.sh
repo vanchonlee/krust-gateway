@@ -69,7 +69,7 @@ check "the CVE is not known yet" 200 "$(code "$cve")"
 (while :; do code '/?q=books'; echo; done) >"$tmp/load" 2>/dev/null & pids+=($!); load_pid=$!
 
 sign -version urgent-1 -add "$tmp/cve.conf" -urgent; publish
-check "an urgent bundle is in force at once" 403 "$(until_is 15 403 code "$cve")"
+check "an urgent bundle is in force at once" 403 "$(until_is 30 403 code "$cve")"
 check "metrics: its rules" "bundle urgent-1" "$(version active)"
 check "the other rules still are" 403 "$(code "$sqli")"
 
@@ -109,7 +109,7 @@ check "one process all the while" yes "$(kill -0 "$proxy_pid" 2>/dev/null && ech
 
 sleep 1.1
 sign -version urgent-8 -add "$tmp/cve.conf" -urgent; publish
-check "a good one after refused ones" 403 "$(until_is 15 403 code "$cve")"
+check "a good one after refused ones" 403 "$(until_is 30 403 code "$cve")"
 
 # A container that restarts while nobody serves bundles.
 kill -9 "$www_pid" "$proxy_pid"; wait "$www_pid" "$proxy_pid" 2>/dev/null || true

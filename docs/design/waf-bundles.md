@@ -72,10 +72,13 @@ A refused one is looked at again at the next poll, so that a cause that
 goes away needs nobody.
 
 The profiles of a configuration are shared slots (`waf::Slot`), each
-holding the profile compiled with the rules in force. New rules are
-compiled for all of them on the bundle thread and then swapped in, one
-pointer a profile; requests in progress finish with the rules they started
-with. No worker thread waits. A configuration from the controller that
+holding the profile compiled with the rules in force. On the bundle thread
+new rules are first compiled for every profile, to see that they do, and
+then compiled and swapped in for one after the other, one pointer a
+profile, so that only one is in memory twice: compiling all of them before
+the first was swapped took a proxy with 8 profiles and a limit of 256 MiB
+over it. For a few seconds profiles can have different rules. Requests in
+progress finish with the rules they started with. No worker thread waits. A configuration from the controller that
 arrives meanwhile waits for the compiling to end (100 to 200 ms a profile).
 
 ### The trial
@@ -86,8 +89,13 @@ to those in force: requests the old rules have decided go to one thread
 that runs the new rules on a copy, and logs and counts the verdicts that
 differ. The request does not wait. The thread rests nine times as long as
 it worked, so that a trial takes at most a tenth of a core, and requests
-that come while 64 wait are left out. Memory is needed for both sets; the
-in-flight limit allows for it. A request that the old rules denied by its
+that come while 64 wait are left out. Memory is needed for both sets: the
+in-flight limit allows for it, and where all sets would take more than half
+of the container's memory limit (40 MiB and 20 MiB for each), only as many
+profiles as fit take part, the log says how many, and the others get the
+rules untried when the trial is over. A limit of 256 MiB has
+room for every profile of a Gateway with up to two, 512 MiB with up to
+five, 1 GiB with all 8. A request that the old rules denied by its
 headers alone is not compared, as its body was never read.
 
 The end of the trial is reckoned from `created`, not from when a proxy saw
