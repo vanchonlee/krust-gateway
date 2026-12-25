@@ -12,7 +12,9 @@ tmp=$(mktemp -d)
 cleanup() { kill -9 "${pids[@]}" 2>/dev/null || true; rm -rf "$tmp"; }
 trap cleanup EXIT
 
-TRIAL=8
+# From when a bundle is signed, so it has to outlast the compiling, which
+# takes a debug build on a busy CI machine 8 s.
+TRIAL=25
 key=$(bin/gw-waf-bundle keygen -out "$tmp/waf.key")
 bin/gw-waf-bundle keygen -out "$tmp/other.key" >/dev/null
 mkdir "$tmp/www" "$tmp/cache"
