@@ -170,8 +170,11 @@ made of it with `gw_waf_rule_set_created_timestamp_seconds` and
 - **During the trial** the old rules decide. The new ones run on requests
   the old ones have decided, and each difference is logged
   (`waf trial: would newly deny GET /search: rules 942100,949110`) and
-  counted. After it they are put in force **by themselves**: to stop them,
-  sign and publish the rules you want instead, with `-urgent`.
+  counted. This takes memory for both sets of rules: with a memory limit
+  below 1Gi, a Gateway with many different WAFPolicies tries them out for
+  some of these only ([how many](design/waf-bundles.md#the-trial)). After
+  it they are put in force **by themselves**: to stop them, sign and
+  publish the rules you want instead, with `-urgent`.
 - **Going back** is a new bundle with the old rules: proxies refuse one
   that was signed before the one they use.
 - **Every bundle is the whole rule set.** Keep adding your own rules with

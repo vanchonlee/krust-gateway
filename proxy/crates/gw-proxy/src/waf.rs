@@ -166,9 +166,26 @@ impl Slot {
         self.active.load_full()
     }
 
-    /// The profile with the rules being tried out, if any are.
+    /// The profile with the rules being tried out, if any are and there was
+    /// memory for them.
     pub fn trial(&self) -> Option<Arc<Waf>> {
         self.trial.load_full()
+    }
+
+    fn compile(&self, crs: &Crs) -> Result<Arc<Waf>, String> {
+        // Patterns are compiled when they are first used: the probe does
+        // that here rather than on the first requests.
+        caught(|| Waf::compile(&self.profile, crs).and_then(|w| w.probe().map(|_| w)))
+            .map_err(|e| format!("waf profile {}: {e}", self.profile.name))
+    }
+
+    /// An error if the profile works with the rules in force and would not
+    /// with these: its routes would be answered 503.
+    fn compiles(&self, crs: &Crs) -> Result<(), String> {
+        match caught(|| Waf::compile(&self.profile, crs).map(drop)) {
+            Err(e) if self.active.load().is_some() => Err(format!("waf profile {}: {e}", self.profile.name)),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -193,6 +210,7 @@ impl Profiles {
             previous,
             |p| active.as_ref().map_err(Clone::clone).and_then(|crs| Waf::compile(p, crs)),
             trial.as_ref().map(|crs| |p: &WafProfile| Waf::compile(p, crs)),
+            limit::trial_fits,
         );
         rules.live.retain(|s| s.strong_count() > 0);
         for slot in out.0.values() {
@@ -208,7 +226,9 @@ impl Profiles {
         previous: &Profiles,
         compile: impl Fn(&WafProfile) -> Result<Arc<Waf>, String>,
         compile_trial: Option<impl Fn(&WafProfile) -> Result<Arc<Waf>, String>>,
+        trial_fits: impl Fn(usize) -> bool,
     ) -> Profiles {
+        let log = |p: &WafProfile, e: &String| error!("waf profile {}: {e}", p.name);
         let mut out = HashMap::new();
         for p in tables.iter().flat_map(|t| &t.rules).filter_map(|r| r.waf.as_ref()) {
             if out.contains_key(&p.name) {
@@ -217,16 +237,19 @@ impl Profiles {
             let slot = previous.0.get(&p.name).cloned().unwrap_or_else(|| {
                 Arc::new(Slot { profile: p.clone(), active: ArcSwapOption::empty(), trial: ArcSwapOption::empty() })
             });
-            let log = |e: &String| error!("waf profile {}: {e}", p.name);
             if slot.active.load().is_none() {
-                slot.active.store(caught(|| compile(p)).inspect_err(log).ok());
-            }
-            if let Some(compile) = &compile_trial
-                && slot.trial.load().is_none()
-            {
-                slot.trial.store(caught(|| compile(p)).inspect_err(log).ok());
+                slot.active.store(caught(|| compile(p)).inspect_err(|e| log(p, e)).ok());
             }
             out.insert(p.name.clone(), slot);
+        }
+        // After every profile has its rules in force, which come first when
+        // memory is short.
+        if let Some(compile) = &compile_trial {
+            for slot in out.values() {
+                if slot.trial.load().is_none() && trial_fits(compiled(out.values()) + 1) {
+                    slot.trial.store(caught(|| compile(&slot.profile)).inspect_err(|e| log(&slot.profile, e)).ok());
+                }
+            }
         }
         Profiles(out)
     }
@@ -244,9 +267,6 @@ impl Profiles {
 fn compiled<'a>(slots: impl Iterator<Item = &'a Arc<Slot>>) -> usize {
     slots.map(|s| usize::from(s.active.load().is_some()) + usize::from(s.trial.load().is_some())).sum()
 }
-
-/// A profile, and what came of compiling it with some rules.
-type Compiled = (Arc<Slot>, Option<Arc<Waf>>);
 
 /// The rules the profiles are compiled with.
 #[derive(Default)]
@@ -281,26 +301,70 @@ impl RuleSets {
         self.live.iter().filter_map(Weak::upgrade).collect()
     }
 
-    /// Every live profile compiled with `crs`. An error if one that works
-    /// with the rules in force does not compile: its routes would be
-    /// answered 503.
-    fn compile(&self, crs: &Arc<Crs>) -> Result<Vec<Compiled>, String> {
+    /// Puts `crs` in force for the live profiles, one after the other, so
+    /// that only one of them is in memory twice. On an error the rules in
+    /// force stay for all of them.
+    fn enforce(&mut self, crs: &Arc<Crs>) -> Result<(), String> {
         let tried = self.trial.as_ref().is_some_and(|t| Arc::ptr_eq(t, crs));
-        let mut out = Vec::new();
-        for slot in self.slots() {
-            let waf = match slot.trial().filter(|_| tried) {
-                Some(w) => Some(w),
-                // Patterns are compiled when they are first used: the probe
-                // does that here rather than on the first requests.
-                None => match caught(|| Waf::compile(&slot.profile, crs).and_then(|w| w.probe().map(|_| w))) {
-                    Ok(w) => Some(w),
-                    Err(e) if slot.active.load().is_some() => return Err(format!("waf profile {}: {e}", slot.profile.name)),
-                    Err(_) => None,
-                },
-            };
-            out.push((slot, waf));
+        let (ready, rest): (Vec<_>, Vec<_>) = self.slots().into_iter().partition(|s| tried && s.trial.load().is_some());
+        // Whether they all compile, before any changes.
+        for slot in &rest {
+            slot.compiles(crs)?;
         }
-        Ok(out)
+        if !tried {
+            self.end_trial();
+        }
+        for slot in &ready {
+            slot.active.store(slot.trial.swap(None));
+        }
+        for (i, slot) in rest.iter().enumerate() {
+            match slot.compile(crs) {
+                Ok(waf) => slot.active.store(Some(waf)),
+                Err(_) if slot.active.load().is_none() => {}
+                // Only for a panic in the probe, which `check` ran without one.
+                Err(e) => {
+                    if let Some(old) = &self.active {
+                        for s in ready.iter().chain(&rest[..i]) {
+                            match s.compile(old) {
+                                Ok(waf) => s.active.store(Some(waf)),
+                                Err(e) => error!("{e}: it keeps the new rules"),
+                            }
+                        }
+                    }
+                    return Err(e);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Compiles `crs` next to the rules in force, for as many profiles as
+    /// the container's memory limit has room for.
+    fn try_out(&mut self, crs: &Arc<Crs>) -> Result<(), String> {
+        self.try_out_with(crs, limit::trial_fits)
+    }
+
+    fn try_out_with(&mut self, crs: &Arc<Crs>, fits: impl Fn(usize) -> bool) -> Result<(), String> {
+        let slots = self.slots();
+        for slot in &slots {
+            slot.compiles(crs)?;
+        }
+        self.end_trial();
+        let mut tried = 0;
+        for slot in &slots {
+            if fits(compiled(slots.iter()) + 1) {
+                slot.trial.store(slot.compile(crs).ok());
+                tried += 1;
+            }
+        }
+        if tried < slots.len() {
+            warn!(
+                "waf: the new rules are tried out for {tried} of {} profiles: the memory limit has no room for more. \
+                 The others get them untried when the trial is over",
+                slots.len()
+            );
+        }
+        Ok(())
     }
 
     /// Drops the rules being tried out.
@@ -332,28 +396,25 @@ impl RuleSets {
 /// [`compare`]. On an error nothing changes.
 pub fn try_out(crs: Arc<Crs>) -> Result<(), String> {
     let mut rules = rule_sets();
-    let wafs = rules.compile(&crs)?;
-    rules.end_trial();
-    for (slot, waf) in wafs {
-        slot.trial.store(waf);
+    let done = rules.try_out(&crs);
+    if done.is_ok() {
+        rules.trial = Some(crs);
     }
-    rules.trial = Some(crs);
     rules.report();
-    Ok(())
+    done
 }
 
 /// Puts `crs` in force for every profile, and ends a trial. On an error
 /// nothing changes.
 pub fn enforce(crs: Arc<Crs>) -> Result<(), String> {
     let mut rules = rule_sets();
-    let wafs = rules.compile(&crs)?;
-    rules.end_trial();
-    for (slot, waf) in wafs {
-        slot.active.store(waf);
+    let done = rules.enforce(&crs);
+    if done.is_ok() {
+        rules.end_trial();
+        rules.active = Some(crs);
     }
-    rules.active = Some(crs);
     rules.report();
-    Ok(())
+    done
 }
 
 /// Ends a trial without putting its rules in force.
@@ -1216,7 +1277,7 @@ SecRule ARGS:a "@streq 4" "id:4,phase:1,pass,log"
         let tables = [table(&["a", "b", ""]), table(&["a", "broken", "panics"])];
         let no_trial = None::<fn(&WafProfile) -> Result<Arc<Waf>, String>>;
         let active = |p: &Profiles, name: &str| p.get(name).and_then(|s| s.active());
-        let first = Profiles::build_with(&tables, &Profiles::default(), compile, no_trial);
+        let first = Profiles::build_with(&tables, &Profiles::default(), compile, no_trial, |_| true);
         assert_eq!(*compiled.borrow(), ["a", "b", "broken", "panics"]);
         assert!(active(&first, "a").is_some() && active(&first, "b").is_some());
         // Not compiled: their rules answer 503. The panic stays here, rather
@@ -1225,7 +1286,7 @@ SecRule ARGS:a "@streq 4" "id:4,phase:1,pass,log"
         assert_eq!(first.compiled(), 2);
 
         compiled.borrow_mut().clear();
-        let second = Profiles::build_with(&[table(&["a", "c"])], &first, compile, no_trial);
+        let second = Profiles::build_with(&[table(&["a", "c"])], &first, compile, no_trial, |_| true);
         assert_eq!(*compiled.borrow(), ["c"]);
         assert!(Arc::ptr_eq(&active(&first, "a").unwrap(), &active(&second, "a").unwrap()));
         // No longer named: dropped.
@@ -1233,10 +1294,16 @@ SecRule ARGS:a "@streq 4" "id:4,phase:1,pass,log"
 
         // While rules are tried out, each profile is compiled with them too.
         compiled.borrow_mut().clear();
-        let third = Profiles::build_with(&[table(&["a", "d"])], &second, compile, Some(compile));
+        let third = Profiles::build_with(&[table(&["a", "d"])], &second, compile, Some(compile), |_| true);
+        compiled.borrow_mut().sort();
         assert_eq!(*compiled.borrow(), ["a", "d", "d"]);
         assert!(third.get("a").unwrap().trial().is_some());
         assert_eq!(third.compiled(), 4);
+
+        // As far as there is memory: the rules in force come first.
+        let short = Profiles::build_with(&[table(&["a", "d"])], &Profiles::default(), compile, Some(compile), |sets| sets <= 3);
+        assert!(active(&short, "a").is_some() && active(&short, "d").is_some());
+        assert_eq!(short.compiled(), 3);
     }
 
     /// Rules for a rule set on disk, in a directory of its own.
@@ -1283,6 +1350,33 @@ SecRule ARGS:a "@streq 4" "id:4,phase:1,pass,log"
         assert!(try_out(broken.clone()).is_err() && enforce(broken).is_err());
         assert!(Arc::ptr_eq(&profiles.get("a").unwrap().active().unwrap(), &trial), "kept");
         assert!(!broken_dir.exists());
+    }
+
+    /// Without memory for two sets of every profile's rules, some are not
+    /// tried out, and all of them change when the trial is over.
+    #[test]
+    fn a_trial_takes_the_memory_there_is() {
+        let _rules = TEST_RULES.lock().unwrap_or_else(|e| e.into_inner());
+        let slot = |name: &str, crs: &Crs| {
+            let profile = WafProfile { name: name.into(), ..Default::default() };
+            let active = ArcSwapOption::from(Some(Waf::compile(&profile, crs).unwrap()));
+            Arc::new(Slot { profile, active, trial: ArcSwapOption::empty() })
+        };
+        let (old, new) = (rules_on_disk("short-old", ""), rules_on_disk("short-new", "SecAction \"id:9500006,phase:1,pass\"\n"));
+        let slots = [slot("a", &old), slot("b", &old)];
+        let count = |s: &Slot| s.active().unwrap().engine.rule_count();
+        let before = count(&slots[0]);
+        let mut rules = RuleSets { active: Some(old), trial: None, live: slots.iter().map(Arc::downgrade).collect() };
+        rules.try_out_with(&new, |sets| sets <= 3).unwrap();
+        rules.trial = Some(new.clone());
+        assert!(slots[0].trial().is_some() && slots[1].trial().is_none());
+        assert!(slots.iter().all(|s| count(s) == before));
+        // Other rules that do not compile end neither the trial nor the rules in force.
+        let broken = rules_on_disk("short-broken", "SecRule ARGS \"@noSuchOperator x\" \"id:9500007,phase:1,deny\"\n");
+        assert!(rules.enforce(&broken).is_err());
+        assert!(slots[0].trial().is_some() && slots.iter().all(|s| count(s) == before));
+        rules.enforce(&new).unwrap();
+        assert!(slots.iter().all(|s| count(s) == before + 1 && s.trial().is_none()));
     }
 
     #[test]

@@ -22,12 +22,12 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 /// itself and for spikes.
 pub const BYTES_PER_REQUEST: u64 = 512 * 1024;
 
-/// Memory set aside for the WAF's compiled profiles: twice what was
-/// measured with the Core Rule Set 4.25.0 (a release proxy took 24 MiB more
-/// with one profile than with none, and about 4 MiB more for each further
-/// one: 53 MiB more with 8, the most a Gateway may have).
+/// Memory set aside for the WAF: this much, which leaves room for the one
+/// profile that is in memory twice while rules change, and for every
+/// profile that is compiled. Measured with the Core Rule Set 4.25.3 on kind
+/// (docs/design/waf.md).
 pub const WAF_BYTES: u64 = 40 << 20;
-pub const WAF_BYTES_PER_PROFILE: u64 = 8 << 20;
+pub const WAF_BYTES_PER_PROFILE: u64 = 20 << 20;
 
 static IN_FLIGHT: AtomicU64 = AtomicU64::new(0);
 static MAX: AtomicU64 = AtomicU64::new(0);
@@ -86,8 +86,25 @@ pub fn set_waf_profiles(profiles: usize) {
 }
 
 fn max_with_waf(memory: u64, profiles: usize) -> u64 {
-    let waf = if profiles == 0 { 0 } else { WAF_BYTES + WAF_BYTES_PER_PROFILE * profiles as u64 };
-    default_max(Some(memory.saturating_sub(waf)))
+    default_max(Some(memory.saturating_sub(waf_bytes(profiles))))
+}
+
+fn waf_bytes(profiles: usize) -> u64 {
+    if profiles == 0 { 0 } else { WAF_BYTES + WAF_BYTES_PER_PROFILE * profiles as u64 }
+}
+
+/// Whether the container's memory limit has room for this many compiled WAF
+/// profiles, some of them of rules that are only being tried out: these may
+/// not leave requests less than half of it. Whatever `GW_MAX_IN_FLIGHT` says.
+#[cfg(feature = "waf")]
+pub fn trial_fits(profiles: usize) -> bool {
+    static LIMIT: std::sync::LazyLock<Option<u64>> = std::sync::LazyLock::new(memory_limit);
+    fits(*LIMIT, profiles)
+}
+
+#[cfg(feature = "waf")]
+fn fits(memory: Option<u64>, profiles: usize) -> bool {
+    memory.is_none_or(|m| waf_bytes(profiles) <= m / 2)
 }
 
 /// The container's memory limit, from cgroup v2 or v1. None when unlimited
@@ -114,10 +131,20 @@ mod tests {
     #[test]
     fn waf_profiles_take_their_memory_from_the_default() {
         assert_eq!(max_with_waf(512 << 20, 0), 1024);
-        // 40 MiB and 8 MiB a profile: 48 MiB with one, 104 MiB with eight.
-        assert_eq!(max_with_waf(512 << 20, 1), 928);
-        assert_eq!(max_with_waf(512 << 20, 8), 816);
+        // 40 MiB and 20 MiB a profile: 60 MiB with one, 200 MiB with eight.
+        assert_eq!(max_with_waf(512 << 20, 1), 904);
+        assert_eq!(max_with_waf(512 << 20, 8), 624);
         assert_eq!(max_with_waf(64 << 20, 8), 1);
+    }
+
+    #[cfg(feature = "waf")]
+    #[test]
+    fn rules_are_tried_out_in_half_the_memory() {
+        // One profile's in 256 MiB; none of eight's there, all in 1 GiB.
+        assert!(fits(Some(256 << 20), 2));
+        assert!(!fits(Some(256 << 20), 9));
+        assert!(fits(Some(1 << 30), 16));
+        assert!(fits(None, 16));
     }
 
     #[test]

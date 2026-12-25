@@ -899,7 +899,7 @@ checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
 
 [[package]]
 name = "gw-match"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "form_urlencoded",
  "gw-model",
@@ -909,7 +909,7 @@ dependencies = [
 
 [[package]]
 name = "gw-model"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "prost",
  "prost-build",
@@ -919,7 +919,7 @@ dependencies = [
 
 [[package]]
 name = "gw-proxy"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "arc-swap",
  "async-trait",
@@ -947,7 +947,7 @@ dependencies = [
 
 [[package]]
 name = "gw-route"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "gw-match",
  "gw-model",
@@ -957,7 +957,7 @@ dependencies = [
 
 [[package]]
 name = "gw-xds-client"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "async-trait",
  "envoy-types",
