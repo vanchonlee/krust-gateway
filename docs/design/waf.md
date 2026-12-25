@@ -317,12 +317,12 @@ WAFPolicy applies. What keeps it so, and what checks it:
   counted as `result="error"`. The engine's regular expressions are Rust's
   `regex`, in linear time, so no input makes one run away; what it reads
   is bounded by the header limit and the 64 KiB body limit.
-- **Memory.** A release proxy took 24 MiB more with one profile than with
-  none, and about 4 MiB for each further one (53 MiB with 8, the most a
-  Gateway may have). When the in-flight limit follows the container's
-  memory limit, twice that is set aside first (40 MiB and 8 MiB a
-  profile), so that WAF profiles do not get the proxy killed for memory at
-  full load.
+- **Memory.** A release proxy with the Core Rule Set 4.25.3 took about 45
+  MiB with one profile and 135 MiB with 8, the most a Gateway may have, and
+  up to 85 and 225 MiB after its rules had changed a few times. When the
+  in-flight limit follows the container's memory limit, 40 MiB and 20 MiB a
+  profile are set aside first, so that WAF profiles do not get the proxy
+  killed for memory. Rules that are tried out count too.
 - **CPU** is shared: requests to routes with the WAF take more of it
   (about 100 µs each with the Core Rule Set, and up to 4 ms with 10 KiB of
   cookies), and a flood of them slows the

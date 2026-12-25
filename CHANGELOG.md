@@ -4,7 +4,7 @@ All notable changes are listed here. The project follows
 [Semantic Versioning](https://semver.org/); before 1.0, minor versions may
 break the contract or flags.
 
-## Unreleased
+## v0.8.0 (2026-12-25)
 
 Upgrading: apply `charts/krust-gateway/crds` before using
 `spec.waf.bundle`; Helm does not upgrade CRDs.
@@ -30,6 +30,9 @@ Added (experimental):
   is refused. A workflow signs and publishes the project's own bundles, and
   `gw-waf-bundle` makes the keys and the bundles for others
   ([configuration](docs/configuration.md#rules-updated-without-a-restart)).
+  Rules change one WAFPolicy after another, so that a proxy with a memory
+  limit is not killed for it; where the limit has no room for two sets of
+  rules, some policies get new ones without the trial.
 
 Changes:
 
@@ -48,7 +51,12 @@ Changes:
   machine) and 0.66 ms with `scope: RCE` (was 1.94 ms). Short requests take
   as long as before. What is denied does not change. Thousands of tiny
   arguments in one request can take half as long again.
-- A daily workflow opens a pull request when that line has a new release.
+- **More memory is set aside for the WAF** when the in-flight limit follows
+  the container's memory limit: 40 MiB and 20 MiB for each different
+  WAFPolicy (was 8 MiB), which is what they take. With 8 policies and a
+  limit of 256 MiB a proxy answers 503 above 112 requests at once, was 304.
+- A daily workflow opens a pull request when the Core Rule Set's 4.25 line
+  has a new release.
 
 ## v0.7.0 (2026-12-24)
 

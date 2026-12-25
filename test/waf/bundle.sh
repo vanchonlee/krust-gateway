@@ -13,8 +13,8 @@ cleanup() { kill -9 "${pids[@]}" 2>/dev/null || true; rm -rf "$tmp"; }
 trap cleanup EXIT
 
 # From when a bundle is signed, so it has to outlast the compiling, which
-# takes a debug build on a busy CI machine 8 s.
-TRIAL=25
+# takes a debug build on a busy CI machine 12 s.
+TRIAL=40
 key=$(bin/gw-waf-bundle keygen -out "$tmp/waf.key")
 bin/gw-waf-bundle keygen -out "$tmp/other.key" >/dev/null
 mkdir "$tmp/www" "$tmp/cache"
@@ -65,16 +65,18 @@ check "no bundle yet: the image's rules serve" 403 "$(until_is 20 403 code "$sql
 check "metrics: the image's rules" "image $crs" "$(version active)"
 check "the CVE is not known yet" 200 "$(code "$cve")"
 
-# Requests throughout: none may fail while rules change.
-(while :; do code '/?q=books'; echo; done) >"$tmp/load" 2>/dev/null & pids+=($!); load_pid=$!
+# Requests throughout: none may fail while rules change. Every other one is
+# the CVE's: a trial looks at a sample only, which has to have some.
+(while :; do code '/?q=books'; echo; code "$cve" >/dev/null; done) >"$tmp/load" 2>/dev/null & pids+=($!); load_pid=$!
 
 sign -version urgent-1 -add "$tmp/cve.conf" -urgent; publish
-check "an urgent bundle is in force at once" 403 "$(until_is 15 403 code "$cve")"
-check "metrics: its rules" "bundle urgent-1" "$(version active)"
+check "an urgent bundle is in force at once" 403 "$(until_is 30 403 code "$cve")"
+# Its rules reach one policy after another; the metrics follow the last.
+check "metrics: its rules" "bundle urgent-1" "$(until_is 30 'bundle urgent-1' version active)"
 check "the other rules still are" 403 "$(code "$sqli")"
 
 sign -version plain-2; publish
-check "a bundle is tried out first" "bundle plain-2" "$(until_is 15 'bundle plain-2' version trial)"
+check "a bundle is tried out first" "bundle plain-2" "$(until_is 30 'bundle plain-2' version trial)"
 check "the rules in force decide meanwhile" 403 "$(code "$cve")"
 check "the difference is counted" yes "$(until_is 15 yes some 'gw_waf_trial_requests_total{result="no_longer_denied"}')"
 check "requests with the same verdict too" yes "$(until_is 15 yes some 'gw_waf_trial_requests_total{result="same"}')"
@@ -87,7 +89,7 @@ refused() { # description, reason in the log
 sign -version old-3 -add "$tmp/cve.conf" -urgent; mv "$tmp/new" "$tmp/old"
 sleep 1.1
 sign -version good-4 -urgent; publish
-check "a newer one" "bundle good-4" "$(until_is 15 'bundle good-4' version active)"
+check "a newer one" "bundle good-4" "$(until_is 30 'bundle good-4' version active)"
 cp "$tmp/old" "$tmp/new"; publish
 refused "an older bundle is refused" 'old-3: signed before'
 sleep 1.1
@@ -109,7 +111,9 @@ check "one process all the while" yes "$(kill -0 "$proxy_pid" 2>/dev/null && ech
 
 sleep 1.1
 sign -version urgent-8 -add "$tmp/cve.conf" -urgent; publish
-check "a good one after refused ones" 403 "$(until_is 15 403 code "$cve")"
+check "a good one after refused ones" 403 "$(until_is 30 403 code "$cve")"
+# For all policies, and kept for a restart.
+until_is 30 'bundle urgent-8' version active >/dev/null
 
 # A container that restarts while nobody serves bundles.
 kill -9 "$www_pid" "$proxy_pid"; wait "$www_pid" "$proxy_pid" 2>/dev/null || true
