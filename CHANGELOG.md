@@ -9,6 +9,15 @@ break the contract or flags.
 Upgrading: apply `charts/krust-gateway/crds` before using
 `spec.waf.bundle`; Helm does not upgrade CRDs.
 
+Security:
+
+- **The WAF's Core Rule Set is 4.25.3** (was 4.25.0), the newest release of
+  its 4.25 LTS line, which closes ways around the rules: among them
+  commands in the path, uploads named `shell.php/` and a `CHARSET=utf-7`
+  written in capitals. The WAF also inspects XML attributes now, which
+  that line leaves off by default. Of 13,320 legitimate requests in the
+  measurements it denies as many as before (3,676, was 3,677).
+
 Added (experimental):
 
 - **WAF rules updated without a restart.** With
@@ -21,6 +30,10 @@ Added (experimental):
   is refused. A workflow signs and publishes the project's own bundles, and
   `gw-waf-bundle` makes the keys and the bundles for others
   ([configuration](docs/configuration.md#rules-updated-without-a-restart)).
+
+Changes:
+
+- A daily workflow opens a pull request when that line has a new release.
 
 ## v0.7.0 (2026-12-24)
 

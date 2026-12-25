@@ -880,6 +880,12 @@ fn directives(p: &WafProfile, crs: &Crs) -> Result<String, String> {
         d,
         "SecAction \"id:900000,phase:1,pass,t:none,nolog,tag:'OWASP_CRS',setvar:tx.blocking_paranoia_level={paranoia}\""
     );
+    // The rules read XML attributes too: the Core Rule Set's 4.25 LTS leaves
+    // that off unless this is set, and a payload in one would pass.
+    let _ = writeln!(
+        d,
+        "SecAction \"id:900510,phase:1,pass,t:none,nolog,tag:'OWASP_CRS',setvar:tx.crs_xml_attr_inspect=1\""
+    );
     let rce = p.scope() == WafScope::Rce;
     if rce {
         let _ = writeln!(

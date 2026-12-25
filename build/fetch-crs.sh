@@ -2,10 +2,11 @@
 # Fetches the OWASP Core Rule Set the proxy image ships into build/crs, for
 # build/proxy.Dockerfile, which builds without network. The release is
 # pinned by its SHA-256; a release that does not match is refused.
+# build/update-crs.sh moves the pin to a new release.
 set -euo pipefail
 
-VERSION=4.25.0
-SHA256=409a0da1f4daed0719150fcee5173c351e08ffa33b5b2f8936f30968b3ad4ff0
+VERSION=4.25.3
+SHA256=1cadbaa1fd9b916d0f55a7645a64912695bbfaa9468700c41e4dae01c96dc3c7
 URL="https://github.com/coreruleset/coreruleset/releases/download/v${VERSION}/coreruleset-${VERSION}-minimal.tar.gz"
 # ModSecurity's code page map, which its modsecurity.conf loads with
 # SecUnicodeMapFile: without it urlDecodeUni does not map %uff0e to ".".

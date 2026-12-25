@@ -155,10 +155,10 @@ proxies must be able to reach it. From a checkout of this repository:
 ```sh
 make build crs                                  # bin/gw-waf-bundle and build/crs
 bin/gw-waf-bundle keygen -out waf.key           # once; prints the public key
-bin/gw-waf-bundle sign -key waf.key -rules build/crs -version 4.25.0-1 -out waf.bundle
+bin/gw-waf-bundle sign -key waf.key -rules build/crs -version 4.25.3-1 -out waf.bundle
 # With a rule of your own, in force as soon as a proxy fetches it:
 bin/gw-waf-bundle sign -key waf.key -rules build/crs -add cve-2026-1234.conf -urgent \
-  -version 4.25.0-2 -out waf.bundle
+  -version 4.25.3-2 -out waf.bundle
 ```
 
 Keep `waf.key` out of the cluster and off the web server: whoever has it

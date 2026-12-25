@@ -1,4 +1,4 @@
-# Core Rule Set regression tests (v4.25.0) that fail through the proxy,
+# Core Rule Set regression tests that fail through the proxy,
 # with the reason. test/waf/crs-regression.sh fails on any other failure,
 # and on a test listed here that passes. Format: test ID, then the reason.
 
@@ -80,7 +80,7 @@
 941110-2   400 before the WAF: raw character in the request line
 941160-1   400 before the WAF: raw character in the request line
 941240-2   400 before the WAF: raw character in the request line
-942130-9   400 before the WAF: raw character in the request line
+942133-9   400 before the WAF: raw character in the request line
 942500-1   400 before the WAF: raw character in the request line
 942500-2   400 before the WAF: raw character in the request line
 943100-1   400 before the WAF: raw character in the request line
@@ -89,10 +89,20 @@
 
 # Answered by the proxy before the WAF, as configured.
 931131-1   307 before the WAF: a path with %2F is redirected (escapedSlashesAction)
+932380-15  307 before the WAF: a path with %5C is redirected (escapedSlashesAction)
 920280-1   404 before the WAF: no Host header, so no route
 
 # Not inspected: the body is larger than the 64 KiB the WAF reads.
 920410-1   body over 64 KiB (docs/design/waf.md)
+942190-49  body over 64 KiB (docs/design/waf.md)
+
+# The proxy turns on tx.crs_xml_attr_inspect; the test expects the LTS
+# line's default, which leaves XML attributes uninspected.
+932120-7   a payload in an XML attribute is matched, on purpose
+
+# The engine sets REQBODY_PROCESSOR after phase 1, where 920400 reads it
+# since 4.25.3. The rule needs tx.max_file_size, which the proxy never sets.
+920400-1   engine: REQBODY_PROCESSOR is empty in phase 1
 
 # The test expects the server to reject a request line with raw spaces
 # (400). The HTTP parser percent-encodes them and accepts the request,

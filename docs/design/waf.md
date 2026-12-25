@@ -344,18 +344,38 @@ image carries the CRS version it was tested with.
 `test/waf/crs-regression.sh` runs the CRS regression tests through the
 proxy as the CRS project's CI runs them against ModSecurity (paranoia
 level 4, DetectionOnly, each test checked by the rule IDs logged), request
-rules only. With CRS 4.25.0, 4,535 of 4,616 pass (98.2%), in under two
-minutes with a debug build. The 81 that fail are listed with their reason in
+rules only. With CRS 4.25.3, 5,086 of 5,171 pass (98.4%), in about a
+minute with a debug build. The 85 that fail are listed with their reason in
 `test/waf/crs-known-failures.txt`, and the script fails on any other:
 
 | Failing tests | Why |
 |---|---|
 | 46 | The engine, the same way as ModSecurity v3: CRS's own overrides for ModSecurity v3 (two, for Coraza) list them. |
 | 29 | Answered 400 by the HTTP parser before the rules run (above). |
-| 2 | Answered by the proxy before the rules run: an escaped slash redirected (307), no `Host` (404). |
-| 1 | A body over 64 KiB, not inspected. |
+| 3 | Answered by the proxy before the rules run: an escaped slash or backslash redirected (307), no `Host` (404). |
+| 2 | A body over 64 KiB, not inspected. |
+| 1 | The proxy inspects XML attributes, which the LTS line leaves off (below). |
+| 1 | The engine sets `REQBODY_PROCESSOR` only after phase 1. The rule, 920400, needs `tx.max_file_size`, which the proxy does not set. |
 | 1 | The test expects a 400 for raw spaces in the request line, which the parser accepts escaped. |
 | 2 | A backslash in a multipart part's name: denied by 200003 (below) before the rules the tests expect. |
+
+**CRS 4.25.3** (from 4.25.0, December 2026): the newest patch release of the
+4.25 LTS line. 4.25.1 to 4.25.3 close ways around the rules; of those tried
+on the engine, 4.25.0 let these through and 4.25.3 denies them: `curl` and
+`wget` commands in the path, an upload named `shell.php/`, and, with all of
+CRS, `CHARSET=utf-7`. A payload in an XML attribute is denied as well, but
+only because the proxy sets `tx.crs_xml_attr_inspect`: the LTS line leaves
+that off so as not to change what a patch release denies. On the openappsec
+data sets at PL1 with all of CRS, the same 68,808 of 73,924 malicious
+requests are denied, and 3,676 of 13,320 legitimate ones (3,677 before). With
+`scope: RCE`, 597 legitimate ones (627 before) and 254 fewer malicious ones:
+all of those are XSS payloads (246 in a `<command>` tag, 8 in a script or a
+style sheet) that 932235 took for shell commands.
+
+`.github/workflows/crs-update.yaml` looks every day for a newer patch
+release of the pinned line, checks its signature and opens a pull request;
+`build/update-crs.sh VERSION` does the same change by hand, also to another
+line.
 
 **0.20.0** (from 0.19.0, December 2026): our three fixes apply unchanged,
 upstream has none of them yet. The engine's own corpus test (5,063) and the
