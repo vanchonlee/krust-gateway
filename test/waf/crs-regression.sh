@@ -12,8 +12,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
-CRS_VERSION=4.25.0
-CRS_COMMIT=aabf675fcfc5e489b424b844e6c9f1b39802df69
+CRS_VERSION=4.25.3
+CRS_COMMIT=4e35c7cbd92487a2c98d5dda0ed8178965f24775
 FTW_VERSION=2.1.0
 ALBEDO_VERSION=0.3.0
 case $(uname -m) in
@@ -115,6 +115,13 @@ testoverride:
     port: 18080
 EOF
 
+# Some tests look for ModSecurity's log line, 'Warning. ... [id "932220"]',
+# to tell a match from "PCRE limits exceeded", which names the rule too. The
+# proxy logs a rule only when it matched, so they are read as expect_ids.
+cp -r "$cache/crs-$CRS_VERSION/tests/regression/tests" "$tmp/tests"
+grep -rlF 'Warning\. .*' "$tmp/tests" | xargs -r sed -i -E \
+  "s/^( *)match_regex: .*Warning\\\\+\. \.\*\\\\+\[id \\\\?\"([0-9]+)\\\\?\"\\\\+\].*$/\1expect_ids: [\2]/"
+
 "$cache/albedo" --port 19001 >/dev/null 2>&1 & pids+=($!)
 bin/gw-controller -xds-listen 127.0.0.1:18100 -static "$tmp/edge.yaml" 2>"$tmp/controller.log" & pids+=($!)
 GW_NODE_ID=web/edge GW_XDS_ADDRESS=http://127.0.0.1:18100 GW_LISTEN_PORTS=18080 GW_METRICS_PORT=19091 \
@@ -126,7 +133,7 @@ for _ in $(seq 100); do
 done
 
 # Response rules (950-959, 980) are left out: responses are not inspected.
-"$cache/ftw" run --config "$tmp/ftw.yaml" -d "$cache/crs-$CRS_VERSION/tests/regression/tests" \
+"$cache/ftw" run --config "$tmp/ftw.yaml" -d "$tmp/tests" \
   -e '^(95[0-9]|980)' --show-failures-only >"$tmp/ftw.out" 2>&1 || true
 grep -E 'run [0-9]+ total|skipped' "$tmp/ftw.out" || { cat "$tmp/ftw.out"; exit 1; }
 

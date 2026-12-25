@@ -1,0 +1,66 @@
+# Opens a pull request when the OWASP Core Rule Set has a new patch release
+# of the line build/fetch-crs.sh pins, checked against the project's signing
+# key (build/update-crs.sh). Nothing is merged. Run it by hand with a version
+# to move to another line.
+#
+# Needs "Allow GitHub Actions to create and approve pull requests" in the
+# repository's Actions settings.
+name: crs-update
+
+on:
+  schedule:
+    - cron: '17 5 * * *'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Core Rule Set version, such as 4.32.0 (default, the newest patch release of the pinned line)
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: crs-update
+
+jobs:
+  update:
+    if: github.event_name != 'schedule' || !github.event.repository.fork
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write  # to start ci
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.repository.default_branch }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          old=$(sed -n 's/^VERSION=//p' build/fetch-crs.sh)
+          build/update-crs.sh ${VERSION:+"$VERSION"}
+          git diff --quiet && exit 0
+          new=$(sed -n 's/^VERSION=//p' build/fetch-crs.sh)
+          branch=crs/v$new
+          # One pull request for each version, also when it was closed.
+          if [[ -n $(gh pr list --head "$branch" --state all --json number --jq '.[].number') ]]; then
+            echo "$branch already has a pull request"
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git checkout -q -b "$branch"
+          git commit -qam "waf: Core Rule Set $new"
+          git push -qf origin "$branch"
+          cat >"$RUNNER_TEMP/body.md" <<BODY
+          The OWASP Core Rule Set $new is out; this moves the pin from $old. The archive is signed by the project's release key.
+
+          - [Release notes](https://github.com/coreruleset/coreruleset/releases/tag/v$new): look for new rules that are off by default, and for changed false positives.
+          - ci runs the rule set's own regression tests through the proxy. A new test that fails needs a fix, or a line with its reason in \`test/waf/crs-known-failures.txt\`.
+          - Add the version to \`CHANGELOG.md\`.
+          BODY
+          gh pr create --base "$BASE" --head "$branch" --title "waf: Core Rule Set $new" --body-file "$RUNNER_TEMP/body.md"
+          # A pull request opened with this token does not start ci by itself.
+          gh workflow run ci.yaml --ref "$branch"

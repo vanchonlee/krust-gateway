@@ -63,6 +63,9 @@ check "a chunked body over 64 KiB is answered 413" 413 \
 check "DetectionOnly forwards a chunked body unread" 200 \
   "$(code waf.example.com -H 'transfer-encoding: chunked' --data-binary @"$tmp/large" localhost:8080/watch)"
 json='content-type: application/json'
+xml='content-type: application/xml'
+check "an XML attribute is inspected" 403 \
+  "$(code waf.example.com -H "$xml" -d '<a b="; cat /etc/passwd">x</a>' localhost:8080/api)"
 check "a JSON body is read" 200 "$(code waf.example.com -H "$json" -d '{"q":"books"}' localhost:8080/api)"
 check "a JSON body that cannot be read is answered 400" 400 \
   "$(code waf.example.com -H "$json" -d '{"q":"books"} x' localhost:8080/api)"
@@ -84,12 +87,12 @@ metric() { # series as rendered; its value, or none
   curl -s localhost:19092/metrics | grep -F "$1 " | awk '{print $2}' | grep . || echo none
 }
 app='port="8080",route="web/app"'
-check "metrics: denied" 7 "$(metric "gw_waf_requests_total{$app,result=\"denied\"}")"
+check "metrics: denied" 8 "$(metric "gw_waf_requests_total{$app,result=\"denied\"}")"
 check "metrics: too large" 2 "$(metric "gw_waf_requests_total{$app,result=\"too_large\"}")"
 check "metrics: detected" 1 "$(metric "gw_waf_requests_total{$app,result=\"detected\"}")"
-check "metrics: 949110 matched every denied request" 5 \
+check "metrics: 949110 matched every denied request" 6 \
   "$(metric 'gw_waf_rule_matches_total{rule="949110",result="denied"}')"
-check "metrics: a denied request has its route" 5 \
+check "metrics: a denied request has its route" 6 \
   "$(metric "gw_http_requests_total{$app,backend=\"\",code=\"403\"}")"
 check "metrics: body too large" 1 "$(metric "gw_waf_bodies_not_inspected_total{$app,reason=\"too_large\"}")"
 check "metrics: body of unknown length" 1 \

@@ -4,6 +4,21 @@ All notable changes are listed here. The project follows
 [Semantic Versioning](https://semver.org/); before 1.0, minor versions may
 break the contract or flags.
 
+## Unreleased
+
+Security:
+
+- **The WAF's Core Rule Set is 4.25.3** (was 4.25.0), the newest release of
+  its 4.25 LTS line, which closes ways around the rules: among them
+  commands in the path, uploads named `shell.php/` and a `CHARSET=utf-7`
+  written in capitals. The WAF also inspects XML attributes now, which
+  that line leaves off by default. Of 13,320 legitimate requests in the
+  measurements it denies as many as before (3,676, was 3,677).
+
+Changes:
+
+- A daily workflow opens a pull request when that line has a new release.
+
 ## v0.7.0 (2026-12-24)
 
 Upgrading: Helm does not upgrade CRDs. Apply `charts/krust-gateway/crds`
