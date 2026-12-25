@@ -106,6 +106,9 @@ For route rules with a WAFPolicy that is not `Disabled`
 | `gw_waf_rule_matches_total` | counter | `rule`, `result` | Requests each rule matched, by the request's result. With the Core Rule Set a denied request matches the rules that scored it and 949110, the one that compared the score with the threshold. Rules can match an allowed request too, below the threshold. |
 | `gw_waf_bodies_not_inspected_total` | counter | `port`, `route`, `reason` | Request bodies forwarded without the rules reading them: `too_large` (says it is over 64 KiB, with `bodyLimitAction: Pass`, in DetectionOnly, or gRPC) or `unknown_length` (no `Content-Length`, as a chunked HTTP/1.1 body, in DetectionOnly or gRPC). Headers and the query string were still inspected. |
 | `gw_waf_inspection_duration_seconds` | histogram | `port`, `route` | Time spent running the rules on a request, not counting the wait for its body. Buckets from 50 µs to 1 s. |
+| `gw_waf_rule_set_created_timestamp_seconds` | gauge | `state`, `source`, `version` | The rules in force (`state="active"`) and being tried out (`trial`): when their bundle was signed; 0 for the image's (`source="image"`). No `active` series until a route needs rules. |
+| `gw_waf_bundle_fetches_total` | counter | `result` | Looks for a new rule bundle: `updated`, `unchanged`, `refused` (the signature, the age or the rules; the log says which, and the rules in force stay) or `error` (not fetched). |
+| `gw_waf_trial_requests_total` | counter | `result` | Requests that rules being tried out were run on, by their verdict against that of the rules in force: `same`, `newly_denied`, `no_longer_denied` or `error`. A sample when there is much traffic. |
 
 The access log line of such a request has `"waf"`, the result, and
 `"waf_rules"`, the IDs of the rules that matched:
@@ -145,6 +148,13 @@ topk(10, sum by (rule) (increase(gw_waf_rule_matches_total{result=~"denied|detec
 
 # Bodies the WAF did not read
 sum by (route, reason) (rate(gw_waf_bodies_not_inspected_total[5m]))
+
+# Share of requests that rules being tried out would newly deny
+sum(rate(gw_waf_trial_requests_total{result="newly_denied"}[10m]))
+  / sum(rate(gw_waf_trial_requests_total[10m]))
+
+# Rule bundles are not getting through
+sum by (result) (increase(gw_waf_bundle_fetches_total{result=~"refused|error"}[30m])) > 0
 
 # How close the proxy is to refusing requests
 gw_in_flight / (gw_in_flight_limit > 0)

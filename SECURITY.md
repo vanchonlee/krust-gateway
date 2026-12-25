@@ -72,6 +72,10 @@ The project is pre-1.0: fixes go to the latest release only.
   write a WAFPolicy in a route's namespace can set `mode: Disabled` for
   that route: under GEP-713 Atomic defaults the most specific policy wins.
   Limit who may write WAFPolicies with RBAC.
+- WAF rule bundles (`GatewayParameters.spec.waf.bundle`) are taken on their
+  signature. Whoever holds the private key can turn the WAF's rules off or
+  make them deny everything; whoever controls the URL alone can only hold
+  new bundles back, or give a new pod an older signed one.
 
 - The proxy's metrics port (9091) needs no authentication and shows route
   and backend names. Limit who can reach it with a NetworkPolicy if that

@@ -6,6 +6,9 @@ break the contract or flags.
 
 ## Unreleased
 
+Upgrading: apply `charts/krust-gateway/crds` before using
+`spec.waf.bundle`; Helm does not upgrade CRDs.
+
 Security:
 
 - **The WAF's Core Rule Set is 4.25.3** (was 4.25.0), the newest release of
@@ -14,6 +17,19 @@ Security:
   written in capitals. The WAF also inspects XML attributes now, which
   that line leaves off by default. Of 13,320 legitimate requests in the
   measurements it denies as many as before (3,676, was 3,677).
+
+Added (experimental):
+
+- **WAF rules updated without a restart.** With
+  `GatewayParameters.spec.waf.bundle` the proxies fetch signed rule bundles
+  over HTTP(S) and put them in force while they run: a newer Core Rule Set,
+  or a rule of your own against a new CVE. New rules are first tried out
+  for an hour next to the old ones, with the differences logged and
+  counted; an urgent bundle skips that. A bundle that is not signed by one
+  of your keys, is older than the rules in use or whose rules do not work
+  is refused. A workflow signs and publishes the project's own bundles, and
+  `gw-waf-bundle` makes the keys and the bundles for others
+  ([configuration](docs/configuration.md#rules-updated-without-a-restart)).
 
 Changes:
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"maps"
 	"testing"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -195,6 +196,57 @@ func TestPathSettingsReachTheProxy(t *testing.T) {
 	}
 	if v, _ := env(dep.Spec.Template.Spec.Containers[0], "GW_ESCAPED_SLASHES"); v != "reject" {
 		t.Errorf("GW_ESCAPED_SLASHES=%q, want reject", v)
+	}
+}
+
+func TestWAFBundleReachesTheProxy(t *testing.T) {
+	bundle := &paramsv1.WAFBundle{
+		URL: "https://rules.example.com/waf.bundle", PublicKeys: []string{"a", "b"},
+		PollInterval: &metav1.Duration{Duration: time.Minute}, TrialPeriod: &metav1.Duration{Duration: 1500 * time.Millisecond},
+	}
+	r := &Reconciler{}
+	s := r.defaultSettings()
+	s.apply(&paramsv1.GatewayParametersSpec{WAF: &paramsv1.WAFSettings{RuleSet: paramsv1.WAFRuleSetCoreRuleSet, Bundle: bundle}})
+	// A Gateway that only turns the WAF on keeps its class's bundle.
+	s.apply(&paramsv1.GatewayParametersSpec{WAF: &paramsv1.WAFSettings{RuleSet: paramsv1.WAFRuleSetCoreRuleSet}})
+
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{clientgoscheme.AddToScheme, gwv1.Install} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gw := &gwv1.Gateway{ObjectMeta: metav1.ObjectMeta{Namespace: "web", Name: "edge", UID: "uid-1"}}
+	// With xDS authentication, whose token has a volume too.
+	r = &Reconciler{Client: fake.NewClientBuilder().WithScheme(scheme).Build(), ProxyImage: "proxy:test", XDSCA: []byte("ca")}
+	listeners := []*gwv1alpha1.Listener{{Name: "http", Port: 80, Protocol: gwv1alpha1.Protocol_PROTOCOL_HTTP}}
+	dep, _, err := r.provision(context.Background(), gw, listeners, nil, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := dep.Spec.Template.Spec
+	for name, want := range map[string]string{
+		"GW_WAF_BUNDLE_URL": bundle.URL, "GW_WAF_BUNDLE_KEYS": "a,b", "GW_WAF_BUNDLE_DIR": wafBundleDir,
+		"GW_WAF_BUNDLE_POLL_SECONDS": "60", "GW_WAF_TRIAL_SECONDS": "2",
+	} {
+		if v, _ := env(spec.Containers[0], name); v != want {
+			t.Errorf("%s=%q, want %q", name, v, want)
+		}
+	}
+	if len(spec.Volumes) != 2 || spec.Volumes[1].EmptyDir == nil {
+		t.Errorf("volumes %+v", spec.Volumes)
+	}
+	if m := spec.Containers[0].VolumeMounts; len(m) != 2 || m[1].MountPath != wafBundleDir || m[1].ReadOnly {
+		t.Errorf("mounts %+v", m)
+	}
+
+	// Without one the proxy fetches and writes nothing.
+	dep, _, err = r.provision(context.Background(), gw, listeners, nil, r.defaultSettings())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := env(dep.Spec.Template.Spec.Containers[0], "GW_WAF_BUNDLE_URL"); ok || len(dep.Spec.Template.Spec.Volumes) != 1 {
+		t.Errorf("GW_WAF_BUNDLE_URL=%q, volumes %+v without a bundle", v, dep.Spec.Template.Spec.Volumes)
 	}
 }
 

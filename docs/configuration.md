@@ -121,5 +121,71 @@ with the whole rule set and no cookies, and 0.94 ms with 10 KiB of cookies
 `gw_waf_inspection_duration_seconds` shows what yours take. Design,
 measurements and what other WAFs do: [design/waf.md](design/waf.md).
 
+### Rules updated without a restart
+
+The Core Rule Set comes with the proxy image. `spec.waf.bundle` lets the
+proxies fetch newer rules, or a rule of yours against a new CVE, and put
+them in force while they run:
+
+```yaml
+apiVersion: gateway.krust.io/v1alpha1
+kind: GatewayParameters
+metadata: {namespace: infra, name: edge}
+spec:
+  waf:
+    ruleSet: CoreRuleSet
+    bundle:
+      url: https://rules.example.com/waf.bundle
+      publicKeys: ["<what keygen printed>"]
+      pollInterval: 5m   # the default
+      trialPeriod: 1h    # the default; 0s: no trial
+```
+
+The project signs its own bundles, with the Core Rule Set that `main` pins
+and rules against new CVEs (`build/waf-rules`):
+
+- `url`: `https://github.com/vanchonlee/krust-gateway/releases/download/waf-rules/waf.bundle`
+- `publicKeys`: what `build/waf-rules.pub` holds. While that file is not
+  there, none has been published yet.
+
+Whoever can push to `main` there decides what your WAF lets through. To
+decide it yourself, make and host your own. Any web server will do, and the
+proxies must be able to reach it. From a checkout of this repository:
+
+```sh
+make build crs                                  # bin/gw-waf-bundle and build/crs
+bin/gw-waf-bundle keygen -out waf.key           # once; prints the public key
+bin/gw-waf-bundle sign -key waf.key -rules build/crs -version 4.25.3-1 -out waf.bundle
+# With a rule of your own, in force as soon as a proxy fetches it:
+bin/gw-waf-bundle sign -key waf.key -rules build/crs -add cve-2026-1234.conf -urgent \
+  -version 4.25.3-2 -out waf.bundle
+```
+
+Keep `waf.key` out of the cluster and off the web server: whoever has it
+decides what the WAF lets through. Sign when you publish: the trial counts
+from then. Replace the file in one step (`mv`), and see what the proxies
+made of it with `gw_waf_rule_set_created_timestamp_seconds` and
+`gw_waf_bundle_fetches_total` ([metrics](metrics.md#web-application-firewall)).
+
+- **During the trial** the old rules decide. The new ones run on requests
+  the old ones have decided, and each difference is logged
+  (`waf trial: would newly deny GET /search: rules 942100,949110`) and
+  counted. After it they are put in force **by themselves**: to stop them,
+  sign and publish the rules you want instead, with `-urgent`.
+- **Going back** is a new bundle with the old rules: proxies refuse one
+  that was signed before the one they use.
+- **Every bundle is the whole rule set.** Keep adding your own rules with
+  `-add` for as long as you need them.
+- **A new image** whose Core Rule Set is newer than the bundle's uses its
+  own rules, without the ones you added, until you sign a bundle made from
+  that version.
+- **A rule of your own** has an ID of 1 to 99,999, which ModSecurity keeps
+  for local rules. It runs with every WAFPolicy that is not `Disabled`; a
+  Core Rule Set tag such as `attack-sqli` on it makes `technologies` and
+  `scope` apply to it too. Its regular expressions cannot use look-around
+  or back-references.
+
+How it works and what it does not cover: [design/waf-bundles.md](design/waf-bundles.md).
+
 The proxy is configured by the controller through `GW_*` environment
 variables, documented at the top of `proxy/crates/gw-proxy/src/main.rs`.

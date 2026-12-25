@@ -1146,6 +1146,54 @@ spec:
                   proxies run no rules and a WAFPolicy for the Gateway or its routes is
                   not accepted.
                 properties:
+                  bundle:
+                    description: |-
+                      Bundle is where the proxies get newer rules from while they run. The
+                      image's rules serve until there is one. Unset: the image's rules only.
+                    properties:
+                      pollInterval:
+                        description: |-
+                          PollInterval is how often each proxy looks for a new bundle. Default
+                          5m, at least 10s.
+                        type: string
+                        x-kubernetes-validations:
+                        - message: must be at least 10s
+                          rule: duration(self) >= duration('10s')
+                      publicKeys:
+                        description: |-
+                          PublicKeys are the Ed25519 keys bundles may be signed with, each the
+                          Base64 of its 32 bytes, as `gw-waf-bundle keygen` prints it. Whoever
+                          has one of the private keys decides what the WAF lets through. More
+                          than one while a new key takes over from an old one.
+                        items:
+                          pattern: ^[A-Za-z0-9+/]{43}=$
+                          type: string
+                        maxItems: 4
+                        minItems: 1
+                        type: array
+                        x-kubernetes-list-type: atomic
+                      trialPeriod:
+                        description: |-
+                          TrialPeriod is how long after it was signed a bundle is only tried
+                          out: its rules run on requests the rules in force have decided, and
+                          what they would have changed is logged and counted. Then they are put
+                          in force. Default 1h; 0s puts every bundle in force at once, as one
+                          marked urgent is.
+                        type: string
+                        x-kubernetes-validations:
+                        - message: must not be negative
+                          rule: duration(self) >= duration('0s')
+                      url:
+                        description: |-
+                          URL of the newest bundle. The signature protects what it says, so http
+                          is allowed; https also keeps others from holding a new one back.
+                        maxLength: 2048
+                        pattern: ^https?://[^\s]+$
+                        type: string
+                    required:
+                    - publicKeys
+                    - url
+                    type: object
                   ruleSet:
                     description: |-
                       RuleSet is the set of rules WAFPolicies choose from: CoreRuleSet, the

@@ -117,6 +117,16 @@ pub struct Metrics {
     pub waf_bodies_not_inspected: Family<Counter>,
     /// Time spent running the rules on a request, by port and route.
     pub waf_duration: Family<Histogram<ShortSeconds>>,
+    /// Requests that WAF rules being tried out were run on, by how their
+    /// verdict compares with that of the rules in force: "same",
+    /// "newly_denied", "no_longer_denied" or "error".
+    pub waf_trial_requests: Family<Counter>,
+    /// Looks for a new WAF rule bundle, by result: "updated", "unchanged",
+    /// "refused" (its signature, age or rules) or "error" (not fetched).
+    pub waf_bundle_fetches: Family<Counter>,
+    /// The WAF rules in force and being tried out: labels, and when they
+    /// were signed.
+    waf_rule_sets: RwLock<Vec<(String, u64)>>,
 }
 
 impl Metrics {
@@ -196,6 +206,13 @@ impl Metrics {
                 "Time spent running the WAF's rules on a request, not counting waiting for its body.",
                 "histogram",
             ),
+            waf_trial_requests: Family::new(
+                "gw_waf_trial_requests_total",
+                "Requests WAF rules being tried out were run on, by verdict compared with the rules in force.",
+                "counter",
+            ),
+            waf_bundle_fetches: Family::new("gw_waf_bundle_fetches_total", "Looks for a new WAF rule bundle, by result.", "counter"),
+            waf_rule_sets: RwLock::default(),
         }
     }
 
@@ -222,6 +239,12 @@ impl Metrics {
             c[usize::from(reused)].inc();
             m.insert(backend.to_string(), c);
         });
+    }
+
+    /// Replaces the WAF rule sets shown.
+    #[cfg(feature = "waf")]
+    pub fn set_waf_rule_sets(&self, sets: Vec<(String, u64)>) {
+        *self.waf_rule_sets.write().unwrap_or_else(|e| e.into_inner()) = sets;
     }
 
     pub fn config_applied(&self) {
@@ -252,6 +275,15 @@ impl Metrics {
         self.waf_rule_matches.render(&mut out);
         self.waf_bodies_not_inspected.render(&mut out);
         self.waf_duration.render(&mut out);
+        self.waf_trial_requests.render(&mut out);
+        self.waf_bundle_fetches.render(&mut out);
+        out.push_str(
+            "# HELP gw_waf_rule_set_created_timestamp_seconds When the WAF rules were signed; 0 for the image's.\n\
+             # TYPE gw_waf_rule_set_created_timestamp_seconds gauge\n",
+        );
+        for (labels, created) in self.waf_rule_sets.read().unwrap_or_else(|e| e.into_inner()).iter() {
+            let _ = writeln!(out, "gw_waf_rule_set_created_timestamp_seconds{{{labels}}} {created}");
+        }
         let _ = write!(
             out,
             "# HELP gw_access_log_dropped_total Access log lines dropped because stdout was not read fast enough.\n\

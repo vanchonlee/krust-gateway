@@ -74,6 +74,8 @@
 //!   as they are). See `gw_match::path`.
 //! - `GW_MERGE_SLASHES`: "false" leaves `//` in paths as it is; by default
 //!   it becomes `/`.
+//! - `GW_WAF_BUNDLE_URL` and the `GW_WAF_*` settings that go with it: where
+//!   the WAF's rules are updated from (see `waf_bundle`).
 
 mod access_log;
 mod conn;
@@ -88,6 +90,8 @@ mod udp;
 mod upstream_tls;
 #[cfg(feature = "waf")]
 mod waf;
+#[cfg(feature = "waf")]
+mod waf_bundle;
 
 use std::ffi::{c_int, c_long};
 use std::net::SocketAddr;
@@ -300,8 +304,13 @@ impl GatewayProxy {
         let port = self.port.to_string();
         let result_labels = |result| labels(&[("port", &port), ("route", &ctx.route), ("result", result)]);
         #[cfg(feature = "waf")]
-        if let Some(w) = ctx.config.waf.get(&profile.name).cloned() {
+        if let Some(slot) = ctx.config.waf.get(&profile.name).cloned()
+            && let Some(w) = slot.active()
+        {
             let i = w.inspect(session, self.port, ctx.original_uri.as_ref()).await?;
+            if let Some(trial) = slot.trial() {
+                waf::compare(trial, session, self.port, ctx.original_uri.as_ref(), &i);
+            }
             let (result, status) = match i.verdict {
                 waf::Verdict::Pass => ("allowed", None),
                 // The rules did not finish: DetectionOnly forwards, as it
@@ -848,7 +857,7 @@ fn run_xds(
             METRICS.config_updates.with(&labels(&[("result", "refused")])).inc();
         })?;
         #[cfg(feature = "waf")]
-        let profiles = snapshot.waf.len();
+        let profiles = snapshot.waf.compiled();
         #[cfg(not(feature = "waf"))]
         let profiles = 0;
         limit::set_waf_profiles(profiles);
@@ -963,6 +972,10 @@ fn main() {
     };
     if let Err(e) = client.check() {
         panic!("{e}: set GW_XDS_CA");
+    }
+    #[cfg(feature = "waf")]
+    if let Some(settings) = waf_bundle::Settings::from_env() {
+        waf_bundle::start(settings);
     }
     run_xds(client, config.clone(), certs.clone(), first_tx);
 

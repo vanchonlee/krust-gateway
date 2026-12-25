@@ -23,7 +23,24 @@ mimalloc.workspace = true
 pingora.workspace = true
 tokio = { workspace = true, features = ["net", "io-util", "signal"] }
 zentinel-modsec = { workspace = true, optional = true }
+# For the waf feature: signed rule bundles, see src/waf_bundle.rs.
+base64 = { workspace = true, optional = true }
+flate2 = { workspace = true, optional = true }
+ring = { workspace = true, optional = true }
+rustls = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+ureq = { workspace = true, optional = true }
 
 [features]
 # Experimental: ModSecurity rules on each request, see src/waf.rs.
-waf = ["dep:zentinel-modsec"]
+waf = [
+    "dep:zentinel-modsec",
+    "dep:base64",
+    "dep:flate2",
+    "dep:ring",
+    "dep:rustls",
+    "dep:serde",
+    "dep:serde_json",
+    "dep:ureq",
+]

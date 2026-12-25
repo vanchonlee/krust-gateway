@@ -58,6 +58,7 @@ proxy Deployment per Gateway (Rust, Pingora) applies it, without restarts.
   ([benchmark](docs/benchmark.md), with Envoy Gateway on the same setup).
 - **WAF (experimental).** The OWASP Core Rule Set in the proxy, per route
   rule, with a `WAFPolicy` ([configuration](docs/configuration.md#waf-experimental)).
+  Its rules can be updated from signed bundles without a restart.
 
 **Status: early (v0.7.0).** Not yet run in production. The xDS contract,
 the `gateway.krust.io` API and the flags may still change.

@@ -89,6 +89,55 @@ type WAFSettings struct {
 	// RuleSet is the set of rules WAFPolicies choose from: CoreRuleSet, the
 	// OWASP Core Rule Set version shipped in the proxy image.
 	RuleSet WAFRuleSet `json:"ruleSet"`
+
+	// Bundle is where the proxies get newer rules from while they run. The
+	// image's rules serve until there is one. Unset: the image's rules only.
+	//
+	// +optional
+	Bundle *WAFBundle `json:"bundle,omitempty"`
+}
+
+// WAFBundle is a signed set of rules that the proxies fetch and put in
+// force without a restart. A bundle that is not signed by one of the keys,
+// is older than the rules in use, or whose rules do not work is refused, and
+// the rules in force stay.
+type WAFBundle struct {
+	// URL of the newest bundle. The signature protects what it says, so http
+	// is allowed; https also keeps others from holding a new one back.
+	//
+	// +kubebuilder:validation:MaxLength=2048
+	// +kubebuilder:validation:Pattern=`^https?://[^\s]+$`
+	URL string `json:"url"`
+
+	// PublicKeys are the Ed25519 keys bundles may be signed with, each the
+	// Base64 of its 32 bytes, as `gw-waf-bundle keygen` prints it. Whoever
+	// has one of the private keys decides what the WAF lets through. More
+	// than one while a new key takes over from an old one.
+	//
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=4
+	// +kubebuilder:validation:items:Pattern=`^[A-Za-z0-9+/]{43}=$`
+	// +listType=atomic
+	PublicKeys []string `json:"publicKeys"`
+
+	// PollInterval is how often each proxy looks for a new bundle. Default
+	// 5m, at least 10s.
+	//
+	// +optional
+	// +kubebuilder:validation:Type=string
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('10s')",message="must be at least 10s"
+	PollInterval *metav1.Duration `json:"pollInterval,omitempty"`
+
+	// TrialPeriod is how long after it was signed a bundle is only tried
+	// out: its rules run on requests the rules in force have decided, and
+	// what they would have changed is logged and counted. Then they are put
+	// in force. Default 1h; 0s puts every bundle in force at once, as one
+	// marked urgent is.
+	//
+	// +optional
+	// +kubebuilder:validation:Type=string
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s')",message="must not be negative"
+	TrialPeriod *metav1.Duration `json:"trialPeriod,omitempty"`
 }
 
 // WAFRuleSet names a set of rules shipped in the proxy image.

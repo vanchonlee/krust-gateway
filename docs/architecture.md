@@ -26,6 +26,7 @@ proxy Deployment per Gateway (Rust, Pingora) applies it, without restarts.
 | `controller/internal/controller` | Go | Watches the cluster, provisions proxies, writes status. |
 | `controller/api/v1alpha1` | Go | The `gateway.krust.io` API (GatewayParameters, WAFPolicy); its CRDs are generated into the chart. |
 | `controller/cmd/gw-controller` | Go | Controller binary. |
+| `controller/cmd/gw-waf-bundle` | Go | Makes and signs WAF rule bundles ([design](design/waf-bundles.md)). |
 | `controller/gen` | Go | Generated from `api/`. Committed; `make check-gen` keeps it in sync. |
 | `proxy/crates/gw-model` | Rust | Types generated from `api/` at build time (protox, no protoc needed). |
 | `proxy/crates/gw-match` | Rust | Route lookup. No Pingora, no I/O. |

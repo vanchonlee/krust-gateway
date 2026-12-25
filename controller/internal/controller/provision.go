@@ -12,6 +12,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -219,8 +220,9 @@ func (r *Reconciler) provision(ctx context.Context, gw *gwv1.Gateway, listeners 
 			},
 			ReadinessProbe: probe,
 			Resources:      settings.resources,
-			// The proxy writes no file: its configuration and certificates
-			// arrive over xDS and stay in memory.
+			// The proxy's configuration and certificates arrive over xDS and
+			// stay in memory. The only files it writes are WAF rules it
+			// fetched, to a volume of their own (below).
 			SecurityContext: &corev1.SecurityContext{
 				AllowPrivilegeEscalation: ptr(false),
 				ReadOnlyRootFilesystem:   ptr(true),
@@ -228,6 +230,7 @@ func (r *Reconciler) provision(ctx context.Context, gw *gwv1.Gateway, listeners 
 			},
 		}
 		c.Env = append(c.Env, settings.pathEnv()...)
+		c.Env = append(c.Env, settings.wafEnv()...)
 		for _, l := range listeners {
 			p := int32(l.Port)
 			c.Ports = append(c.Ports, corev1.ContainerPort{Name: portName(p), ContainerPort: p, Protocol: portProtocol(l)})
@@ -250,6 +253,15 @@ func (r *Reconciler) provision(ctx context.Context, gw *gwv1.Gateway, listeners 
 				corev1.EnvVar{Name: "GW_XDS_TOKEN_FILE", Value: xdsTokenDir + "/token"},
 				corev1.EnvVar{Name: "GW_XDS_CA", Value: string(r.XDSCA)},
 			)
+		}
+		if settings.wafBundle != nil {
+			spec.Volumes = append(spec.Volumes, corev1.Volume{
+				Name: "waf-rules",
+				VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{
+					SizeLimit: ptr(resource.MustParse(wafBundleSize)),
+				}},
+			})
+			c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{Name: "waf-rules", MountPath: wafBundleDir})
 		}
 		spec.Containers = []corev1.Container{c}
 		spec.NodeSelector = settings.nodeSelector

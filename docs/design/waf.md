@@ -575,6 +575,8 @@ To fix:
 3. Inspecting the first part of a longer body and a `bodyLimit` over
    64 KiB (a buffer of our own); `bodyLimitAction` (Reject, Pass) is done.
 4. `mergeType: PatchDefaults`; Atomic overrides for the platform.
+5. Rules updated without a new image or a restart: signed bundles
+   ([waf-bundles.md](waf-bundles.md)). Done.
 
 ## Not now: a policy on a Service
 
