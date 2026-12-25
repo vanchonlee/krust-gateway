@@ -21,11 +21,17 @@ The sets, each pinned:
 - gotestwaf: the cases of Wallarm's GoTestWAF, each payload in every encoding
   and place it names, and its legitimate texts.
 
+The rules of build/waf-rules have requests of their own in test/waf/cve, one
+file for each: attacks that the rule must match, beyond the ones a published
+exploit sends, and legitimate requests to the same place that must pass. The
+nuclei set cannot show what those rules do: it leaves out templates for
+missing access checks and requests that need an earlier response.
+
 Runs the proxy's own code (score_requests in proxy/crates/gw-proxy/src/waf.rs)
 at paranoia level 1, with the rules of build/crs and build/waf-rules. Needs
 PyYAML, and network the first time (1.2 GB, kept in .waf-regression/score).
 
-usage: score.py [--update] [--show SET]
+usage: score.py [--update] [--show SET] [--cve]
 """
 import argparse
 import base64
@@ -51,6 +57,7 @@ import yaml
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
 CACHE = os.path.join(ROOT, ".waf-regression", "score")
 SCORE = os.path.join(ROOT, "test/waf/score.json")
+CVES = os.path.join(ROOT, "test/waf/cve")
 MISSED = os.path.join(ROOT, "test/waf/score-missed.txt")
 
 OPENAPPSEC = "https://downloads.openappsec.io/waf-comparison-project/"
@@ -388,6 +395,37 @@ def run(rows, scope):
     return ["too long" if len(r["body"].encode()) > BODY_LIMIT and not is_legitimate(s) else v for v, (s, _, r) in zip(out, rows)]
 
 
+def cve_cases():
+    """The requests of test/waf/cve, as (attacks or legitimate, id, request), and the ID of each file's rule."""
+    rows, rules = [], {}
+    names = {os.path.basename(f).rsplit(".", 1)[0] for f in glob.glob(os.path.join(ROOT, "build/waf-rules/*.conf")) + glob.glob(os.path.join(CVES, "*"))}
+    for name in sorted(names):
+        with open(os.path.join(ROOT, "build/waf-rules", name + ".conf")) as f:
+            rules[name] = re.findall(r"\bid:(\d+)", f.read())
+        with open(os.path.join(CVES, name + ".yaml")) as f:
+            cases = yaml.safe_load(f)
+        for kind in ("attacks", "legitimate"):
+            for i, r in enumerate(cases[kind]):
+                headers = list(r.get("headers", {}).items())
+                if "form" in r:
+                    headers.append(("Content-Type", FORM))
+                rows.append((kind, f"{name}#{i}", request(r["method"], r["target"], headers, r.get("form", r.get("body", "")))))
+    return rows, rules
+
+
+def check_cves():
+    """What the rules of build/waf-rules get wrong of their own requests."""
+    rows, rules = cve_cases()
+    wrong = []
+    for (kind, id, _), verdict in zip(rows, run(rows, "All") if rows else []):
+        # The rule itself: that others deny an attack too is not enough.
+        matched = set(re.findall(r"\d+", verdict)) & set(rules[id.partition("#")[0]])
+        if not matched if kind == "attacks" else verdict != "pass":
+            wrong.append(f"{kind} {id}: {verdict}")
+    print(f"test/waf/cve: {len(rows)} requests for {len(rules)} rule files, {len(wrong)} wrong", *wrong, sep="\n  ")
+    return wrong
+
+
 def is_legitimate(set_name):
     return "legitimate" in set_name
 
@@ -420,10 +458,13 @@ def main():
     args = argparse.ArgumentParser(description="Scores the WAF's rules; see the top of this file.")
     args.add_argument("--update", action="store_true", help="record the score")
     args.add_argument("--show", metavar="SET", help="print the requests of a set that the rules got wrong, and the rules that matched")
+    args.add_argument("--cve", action="store_true", help="only try the rules of build/waf-rules on their requests in test/waf/cve")
     args = args.parse_args()
     if args.show and HELD_OUT.startswith(args.show.rstrip("/")):
         sys.exit(f"{HELD_OUT} is for scoring only: rules tuned on it would score better than they are. Use legitimate/tuning.")
     subprocess.run([os.path.join(ROOT, "build/fetch-crs.sh")], check=True)
+    if args.cve:
+        return 1 if check_cves() else 0
     rows = corpus()
     if args.show:
         rows = [r for r in rows if r[0].startswith(args.show)]
@@ -431,6 +472,8 @@ def main():
             if (verdict == "pass") != is_legitimate(set_name):
                 print(json.dumps({"id": id, "verdict": verdict, **r}))
         return 0
+    if check_cves():
+        return 1
     score, missed = {}, []
     for scope in ("All", "RCE"):
         score[scope], listed = tally(rows, run(rows, scope))
