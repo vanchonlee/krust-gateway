@@ -1,0 +1,166 @@
+{
+ "All": {
+  "gotestwaf/attacks": {
+   "denied": 335,
+   "requests": 679
+  },
+  "gotestwaf/legitimate": {
+   "denied": 13,
+   "requests": 141
+  },
+  "legitimate/held-out": {
+   "denied": 916,
+   "requests": 6580
+  },
+  "legitimate/tuning": {
+   "denied": 1085,
+   "requests": 6740
+  },
+  "moved/cookie": {
+   "denied": 1660,
+   "requests": 1769
+  },
+  "moved/cookie-__cq_seg-appended": {
+   "denied": 1769,
+   "requests": 1769
+  },
+  "moved/cookie-_abck": {
+   "denied": 1660,
+   "requests": 1769
+  },
+  "moved/cookie-_abck-appended": {
+   "denied": 1769,
+   "requests": 1769
+  },
+  "moved/form": {
+   "denied": 1661,
+   "requests": 1769
+  },
+  "moved/json": {
+   "denied": 1661,
+   "requests": 1769
+  },
+  "moved/text-plain-form": {
+   "denied": 1661,
+   "requests": 1769
+  },
+  "moved/text-plain-json": {
+   "denied": 1605,
+   "requests": 1769
+  },
+  "nuclei": {
+   "denied": 2338,
+   "requests": 3246
+  },
+  "openappsec/cmdexe": {
+   "denied": 2380,
+   "requests": 2468
+  },
+  "openappsec/log4shell": {
+   "denied": 220,
+   "requests": 220
+  },
+  "openappsec/shellshock": {
+   "denied": 48,
+   "requests": 48
+  },
+  "openappsec/sqli": {
+   "denied": 784,
+   "requests": 916
+  },
+  "openappsec/traversal": {
+   "denied": 23438,
+   "requests": 28314
+  },
+  "openappsec/xss": {
+   "denied": 41868,
+   "requests": 41888
+  },
+  "openappsec/xxe": {
+   "denied": 70,
+   "requests": 70
+  }
+ },
+ "RCE": {
+  "gotestwaf/attacks": {
+   "denied": 88,
+   "requests": 679
+  },
+  "gotestwaf/legitimate": {
+   "denied": 4,
+   "requests": 141
+  },
+  "legitimate/held-out": {
+   "denied": 287,
+   "requests": 6580
+  },
+  "legitimate/tuning": {
+   "denied": 310,
+   "requests": 6740
+  },
+  "moved/cookie": {
+   "denied": 946,
+   "requests": 1769
+  },
+  "moved/cookie-__cq_seg-appended": {
+   "denied": 1769,
+   "requests": 1769
+  },
+  "moved/cookie-_abck": {
+   "denied": 946,
+   "requests": 1769
+  },
+  "moved/cookie-_abck-appended": {
+   "denied": 939,
+   "requests": 1769
+  },
+  "moved/form": {
+   "denied": 973,
+   "requests": 1769
+  },
+  "moved/json": {
+   "denied": 973,
+   "requests": 1769
+  },
+  "moved/text-plain-form": {
+   "denied": 0,
+   "requests": 1769
+  },
+  "moved/text-plain-json": {
+   "denied": 0,
+   "requests": 1769
+  },
+  "nuclei": {
+   "denied": 1277,
+   "requests": 3246
+  },
+  "openappsec/cmdexe": {
+   "denied": 2372,
+   "requests": 2468
+  },
+  "openappsec/log4shell": {
+   "denied": 220,
+   "requests": 220
+  },
+  "openappsec/shellshock": {
+   "denied": 46,
+   "requests": 48
+  },
+  "openappsec/sqli": {
+   "denied": 214,
+   "requests": 916
+  },
+  "openappsec/traversal": {
+   "denied": 18230,
+   "requests": 28314
+  },
+  "openappsec/xss": {
+   "denied": 1002,
+   "requests": 41888
+  },
+  "openappsec/xxe": {
+   "denied": 32,
+   "requests": 70
+  }
+ }
+}

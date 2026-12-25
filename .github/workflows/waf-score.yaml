@@ -1,0 +1,49 @@
+# What a change of the WAF's rules does to recorded requests, legitimate
+# ones and attacks: test/waf/score.py. Fails when the score is not the one
+# in test/waf/score.json, so that the change shows it; the new score is
+# this run's artifact.
+name: waf-score
+
+on:
+  pull_request:
+    paths:
+      - build/fetch-crs.sh
+      - build/waf-rules/**
+      - proxy/Cargo.lock
+      - proxy/crates/gw-proxy/src/waf.rs
+      - test/waf/score*
+      - .github/workflows/waf-score.yaml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  score:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      # The version of build/proxy.Dockerfile, as in ci.yaml.
+      - uses: dtolnay/rust-toolchain@1.94
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: proxy -> target/waf-score
+      # The requests picked from the data sets: building them again takes a
+      # 1.2 GB download.
+      - uses: actions/cache@v4
+        with:
+          path: .waf-regression/score/corpus-*.jsonl
+          key: waf-score-${{ hashFiles('test/waf/score.py') }}
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake clang libclang-dev python3-yaml
+      - run: /usr/bin/python3 test/waf/score.py
+      - if: failure()
+        run: /usr/bin/python3 test/waf/score.py --update
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: waf-score
+          path: |
+            test/waf/score.json
+            test/waf/score-missed.txt
+          if-no-files-found: ignore

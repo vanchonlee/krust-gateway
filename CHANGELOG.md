@@ -33,6 +33,16 @@ Added (experimental):
 
 Changes:
 
+- **The WAF denies about half as many legitimate requests** with the whole
+  rule set at paranoia level 1: 15.0% of the 13,320 in the measurements, was
+  27.6%. Akamai's `_abck` cookie no longer looks like a command, as long as
+  it has that cookie's format, and `text/plain` bodies, which browsers'
+  beacons send, are read as forms instead of refused. Payloads in such a
+  body are found as in an ordinary form (93.9%), a little less when it is
+  JSON (90.7%). 6 of 3,246 known exploits that were denied only for being
+  text/plain now pass: if no client of yours sends it, keep it out in the
+  application. `scope: RCE` is unchanged
+  ([measurements](docs/design/waf.md#scoring-a-change-of-the-rules)).
 - **The WAF takes less CPU on long requests**: with 10 KiB of cookies,
   0.94 ms per request with the whole rule set (was 3.54 ms on the same
   machine) and 0.66 ms with `scope: RCE` (was 1.94 ms). Short requests take

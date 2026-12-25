@@ -7,3 +7,4 @@
 /build/crs/
 /.bench/
 /.waf-regression/
+/test/waf/__pycache__/

@@ -126,7 +126,7 @@ Fields of the spec proper:
 | `mode` | `Enforce` (deny what the rules deny), `DetectionOnly` (log only) or `Disabled` (not `Off`, which YAML reads as `false`). |
 | `paranoiaLevel` | CRS paranoia level, 1 to 4 (default 1). |
 | `technologies` | What the backend runs, from the list in [Technologies](#technologies). Rules for a technology not listed are left out; all other rules run. Unset: every rule runs. |
-| `scope` | `All` (default) or `RCE`: only the rules against remote code execution (932, 933, 934, 944), 920420 (content type) and 930100/930110 (path traversal), with text/plain bodies allowed and 932270 not looking at Akamai's `_abck` cookie. See [Against ModSecurity on real traffic](#against-modsecurity-on-real-traffic-to-fix). |
+| `scope` | `All` (default) or `RCE`: only the rules against remote code execution (932, 933, 934, 944), 920420 (content type) and 930100/930110 (path traversal), with text/plain bodies allowed uninspected and 932270 not looking at Akamai's `_abck` cookie. See [Against ModSecurity on real traffic](#against-modsecurity-on-real-traffic-to-fix). |
 | `bodyLimitAction` | `Reject` (default, 413) or `Pass` (forward uninspected): what Enforce does with a body that says it is over 64 KiB. |
 | `exclusions` | Rules left out, by ID or tag, for the whole request or one target (`ARGS:name`, `REQUEST_HEADERS:name`, `REQUEST_COOKIES:name`): the CRS way to handle a known false positive, without writing rules. |
 
@@ -533,9 +533,10 @@ To fix:
    671 denials were 932270 on Akamai's cookie). Same verdicts as
    ModSecurity on every request. This is `scope: RCE`, with 920420 and
    930100/930110 kept (item 5).
-3. **Default exclusions for third-party cookies.** Narrow (rule ID and
-   cookie name) and on by default, with a way to turn them off; measure
-   the false positive rate again with them.
+3. **Default exclusions for the most common false positives.** Two are in,
+   for `scope: All` ([below](#scoring-a-change-of-the-rules)): Akamai's
+   `_abck` cookie and text/plain. Still to do: a way to turn them off, and
+   the consent and analytics cookies at PL2.
 4. **Inspection time: reduced.** Real requests carry about 10 KB of
    cookies, which took 4.1 ms of CPU per request at PL1
    ([above](#what-the-experiment-measured)) and take 0.94 ms since the
@@ -564,6 +565,48 @@ To fix:
    `.%00./` and `..%c0/` payloads in an argument, which the full profile
    denies on both through other rules. Likely v3 cutting the value at the
    NUL; not yet confirmed.
+
+### Scoring a change of the rules
+
+A rule made narrower denies fewer legitimate requests, and may let attacks
+pass. `test/waf/score.py` (`make waf-score`, and the waf-score workflow on a
+pull request that changes the rules) runs the proxy's own code at PL1 on
+recorded requests of both kinds and compares what is denied with
+`test/waf/score.json`. Any difference fails until it is recorded, so a pull
+request shows what it changes, and names the Nuclei templates and GoTestWAF
+cases that newly pass (`test/waf/score-missed.txt`).
+
+| Set | Requests | Denied before | Now |
+|---|---|---|---|
+| Legitimate (openappsec; 666 recordings, 20 requests of each) | 13,320 | 27.6% | 15.0% |
+| Legitimate texts (GoTestWAF) | 141 | 9.2% | 9.2% |
+| openappsec's attacks, all in one parameter | 73,924 | 93.1% | 93.1% |
+| CVE templates of nuclei-templates (one of the template's requests denied) | 3,246 | 2,344 | 2,338 |
+| GoTestWAF's attacks | 679 | 335 | 335 |
+| openappsec payloads in a text/plain form | 1,769 | 100% | 93.9%, as in an ordinary form |
+| The same in text/plain JSON | 1,769 | 100% | 90.7% (93.9% in ordinary JSON) |
+| The same added to an `_abck` cookie | 1,769 | 100% | 100% |
+
+"Now" is with two exceptions for `scope: All` (`FALSE_POSITIVE_RULES` in
+`waf.rs`), the two causes of most denials:
+
+- 932270 does not look at `_abck` when its whole value has the format Akamai
+  gives it.
+- 920420 allows text/plain, and the body is read as a form, so that the
+  other rules see it. The six CVE templates that newly pass send text/plain
+  that no other rule finds anything in, such as a URL or Base64.
+
+`scope: RCE` is unchanged: 4.5% of the legitimate requests denied, and
+attacks in a text/plain body not seen. Reading it there too would deny 6.4%.
+
+Limits: the legitimate requests are people browsing public sites, not API
+calls or uploads. Half the sites (`legitimate/held-out`) are for scoring
+only, to tell rules that work on new sites from rules fitted to these; the
+script does not show what is denied there. These two exceptions were found
+before that split was made, so their score on it is not such a test.
+GoTestWAF's cases and the templates come from their files, without running
+the tools; more than half of the GoTestWAF attacks that pass are payloads in
+Base64, which the rules do not decode.
 
 ## Steps
 

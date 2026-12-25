@@ -104,9 +104,11 @@ const RCE_OUT_TAGS: &[&str] = &[
 /// denied none.
 const RCE_KEEP: &[u32] = &[920420, 930100, 930110];
 
-/// Scope RCE allows these content types: CRS's, and text/plain, which
-/// browsers' beacons (`navigator.sendBeacon`) send.
-const RCE_CONTENT_TYPES: &str = "|application/x-www-form-urlencoded| |multipart/form-data| |text/xml| |application/xml| |application/soap+xml| |application/json| |text/plain|";
+/// The content types allowed: CRS's, and text/plain, which browsers'
+/// beacons (`navigator.sendBeacon`) send. Scope All reads such a body
+/// ([`FALSE_POSITIVE_RULES`]); scope RCE does not, as that denied 6.4% of
+/// clean requests instead of 4.5%.
+const CONTENT_TYPES: &str = "|application/x-www-form-urlencoded| |multipart/form-data| |text/xml| |application/xml| |application/soap+xml| |application/json| |text/plain|";
 
 /// One compiled profile.
 pub struct Waf {
@@ -858,6 +860,22 @@ SecRule MULTIPART_UNMATCHED_BOUNDARY "@eq 1" "id:200004,phase:2,t:none,log,deny,
 SecRule MULTIPART_PART_HEADERS "@rx (?i)\bname\s*=\s*\x22(?:[^\x22\x5c]|\x5c.)*?\x5c?\bfilename\*?\s*=" "id:200016,phase:2,t:none,log,deny,status:400,msg:'Multipart: filename parameter inside a quoted part name',severity:2"
 "#;
 
+/// Two causes of most clean requests denied at paranoia level 1, made
+/// narrower for scope All. test/waf/score.py measures what they let through.
+///
+/// - 200020: Akamai Bot Manager's cookie looks like a Unix command to 932270
+///   (`~-1`). Left out only when the whole value has the cookie's format, so
+///   that anything added to it is still looked at, and only when there is
+///   one, as the exception is by name.
+/// - 200021: text/plain, allowed by [`CONTENT_TYPES`], is read as a form, so
+///   that the rules see what is in it. JSON sent as text/plain is seen as one
+///   long field name or value.
+const FALSE_POSITIVE_RULES: &str = r#"
+SecRule &REQUEST_COOKIES:_abck "@eq 1" "id:200020,phase:1,pass,t:none,nolog,chain"
+SecRule REQUEST_COOKIES:_abck "@rx ^[0-9A-Fa-f]{32}~-?[0-9]{1,3}~[0-9A-Za-z+/=]{40,}~[0-9A-Za-z+/=~|\-]*$" "t:none,ctl:ruleRemoveTargetById=932270;REQUEST_COOKIES:_abck"
+SecRule REQUEST_HEADERS:Content-Type "@rx (?i)^text/plain" "id:200021,phase:1,pass,t:none,nolog,ctl:requestBodyProcessor=URLENCODED"
+"#;
+
 /// The ModSecurity directives of a profile. The engine always blocks:
 /// [`Waf::detection_only`] decides what becomes of a verdict, so that a
 /// profile in detection logs the rules that would have denied.
@@ -887,11 +905,12 @@ fn directives(p: &WafProfile, crs: &Crs) -> Result<String, String> {
         "SecAction \"id:900510,phase:1,pass,t:none,nolog,tag:'OWASP_CRS',setvar:tx.crs_xml_attr_inspect=1\""
     );
     let rce = p.scope() == WafScope::Rce;
-    if rce {
-        let _ = writeln!(
-            d,
-            "SecAction \"id:900220,phase:1,pass,t:none,nolog,tag:'OWASP_CRS',setvar:'tx.allowed_request_content_type={RCE_CONTENT_TYPES}'\""
-        );
+    let _ = writeln!(
+        d,
+        "SecAction \"id:900220,phase:1,pass,t:none,nolog,tag:'OWASP_CRS',setvar:'tx.allowed_request_content_type={CONTENT_TYPES}'\""
+    );
+    if !rce {
+        d.push_str(FALSE_POSITIVE_RULES.trim_start());
     }
     let _ = writeln!(d, "Include {dir}/rules/REQUEST-*.conf");
     if rce {
@@ -1437,11 +1456,13 @@ SecRule ARGS:a "@streq 4" "id:4,phase:1,pass,log"
         ));
         let mut p = profile(&[], vec![]);
         let all = directives(&p, &crs).unwrap();
-        assert!(!all.contains("920100") && !all.contains("text/plain") && !all.contains("_abck"), "{all}");
+        assert!(!all.contains("920100") && all.contains("|text/plain|"), "{all}");
+        assert!(all.contains("id:200020") && all.contains("id:200021") && !all.contains("!REQUEST_COOKIES:_abck"), "{all}");
         p.scope = WafScope::Rce as i32;
         let rce = directives(&p, &crs).unwrap();
         assert!(rce.contains("SecRuleRemoveById 920100 942100\n"), "{rce}");
         assert!(rce.contains("|text/plain|") && rce.contains("!REQUEST_COOKIES:_abck"), "{rce}");
+        assert!(!rce.contains("id:200020") && !rce.contains("id:200021"), "{rce}");
     }
 
     /// Scope RCE: RCE payloads denied, a SQL injection and a beacon not.
@@ -1471,5 +1492,89 @@ SecRule ARGS:a "@streq 4" "id:4,phase:1,pass,log"
             &[("Host", "a.example"), ("User-Agent", "t"), ("Accept", "*/*"), ("Cookie", "_abck=0~-1~YAAQ; x=1")],
         );
         assert_eq!(run(&waf, &cookie, b""), Verdict::Pass);
+    }
+
+    /// Beacons and Akamai's cookie pass, and nothing else in their places.
+    #[test]
+    fn crs_false_positives() {
+        let Ok(crs) = crs() else { return };
+        let waf = level1(&[], crs);
+        let post = |ct, body: &[u8]| {
+            let headers = [("Host", "a.example"), ("User-Agent", "t"), ("Accept", "*/*"), ("Content-Type", ct)];
+            run(&waf, &request("POST", "/collect", &headers), body)
+        };
+        for ct in ["text/plain;charset=UTF-8", "Text/Plain"] {
+            assert_eq!(post(ct, br#"{"e":"page_view","t":1765000000}"#), Verdict::Pass);
+            assert_eq!(post(ct, b"e=page_view&t=1765000000"), Verdict::Pass);
+            assert!(matches!(post(ct, b"q=1' UNION SELECT password FROM users--"), Verdict::Deny { .. }));
+            assert!(matches!(post(ct, br#"{"q":"<script>alert(1)</script>"}"#), Verdict::Deny { .. }));
+            assert!(matches!(post(ct, b"<?php system('id'); ?>"), Verdict::Deny { .. }));
+        }
+        assert!(matches!(post("application/x-java-serialized-object", b"\xac\xed\x00\x05sr"), Verdict::Deny { .. }));
+        let cookies = |value: &str| {
+            let headers = [("Host", "a.example"), ("User-Agent", "t"), ("Accept", "*/*"), ("Cookie", value)];
+            run(&waf, &request("GET", "/", &headers), b"")
+        };
+        let abck = "_abck=A4BCA566F86C7C201A6D4B75A3F457A8~-1~YAAQhuYdF6eTDwesAQAA+RlFHazWpVDIFi2Vecxd9hO6q1IIp5PS==~-1~-1~-1";
+        assert_eq!(cookies(abck), Verdict::Pass);
+        for denied in [
+            format!("{abck} | cat /etc/passwd"),
+            format!("{abck}; _abck=0~-1"),
+            format!("{abck}; other=0~-1"),
+            "_abck=0~-1".into(),
+            "_abck=1' OR 1=1--".into(),
+        ] {
+            assert!(matches!(cookies(&denied), Verdict::Deny { .. }), "{denied}");
+        }
+    }
+
+    /// Not a test by itself: runs the requests of a file through the rules
+    /// for test/waf/score.py, one JSON object a line in and one line out,
+    /// `pass`, `deny` with the rules that matched, or `invalid` for a
+    /// request that is refused with 400 before the rules, such as one with
+    /// a raw `<` in its target.
+    #[test]
+    #[ignore = "run by test/waf/score.py"]
+    fn score_requests() {
+        #[derive(serde::Deserialize)]
+        struct Scored {
+            method: String,
+            target: String,
+            headers: Vec<(String, String)>,
+            body: String,
+        }
+        let var = |name| std::env::var(name).unwrap_or_else(|_| panic!("{name} is not set"));
+        let text = std::fs::read_to_string(var("GW_WAF_SCORE_IN")).unwrap();
+        let mut p = profile(&[], vec![]);
+        p.paranoia_level = 1;
+        if var("GW_WAF_SCORE_SCOPE") == "RCE" {
+            p.scope = WafScope::Rce as i32;
+        }
+        let waf = Waf::compile(&p, crs().unwrap()).unwrap();
+        let score = |line: &str| {
+            let r: Scored = serde_json::from_str(line).unwrap();
+            let Ok(mut req) = RequestHeader::build(r.method.as_str(), r.target.as_bytes(), None) else {
+                return "invalid".to_string();
+            };
+            for (name, value) in r.headers {
+                if req.append_header(name, value.as_bytes()).is_err() {
+                    return "invalid".to_string();
+                }
+            }
+            let body = (!r.body.is_empty()).then_some(r.body.as_bytes());
+            match waf.run(&req, None, None, 80, body) {
+                (Verdict::Pass, _) => "pass".into(),
+                (Verdict::Deny { .. }, rules) => format!("deny {}", rules.join(",")),
+                (v, _) => panic!("{v:?}: {line}"),
+            }
+        };
+        let lines: Vec<&str> = text.lines().collect();
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let out: Vec<String> = std::thread::scope(|s| {
+            let chunks = lines.chunks(lines.len().div_ceil(threads).max(1));
+            let running: Vec<_> = chunks.map(|c| s.spawn(|| c.iter().map(|l| score(l)).collect::<Vec<_>>())).collect();
+            running.into_iter().flat_map(|t| t.join().unwrap()).collect()
+        });
+        std::fs::write(var("GW_WAF_SCORE_OUT"), out.join("\n") + "\n").unwrap();
     }
 }

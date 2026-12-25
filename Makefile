@@ -1,7 +1,7 @@
 BIN := $(CURDIR)/bin
 MANIFEST := --manifest-path proxy/Cargo.toml
 
-.PHONY: e2e-local e2e-waf all tools gen check-gen lint test build images crs
+.PHONY: e2e-local e2e-waf waf-score all tools gen check-gen lint test build images crs
 
 all: gen lint test
 
@@ -59,6 +59,11 @@ e2e-waf: build crs
 	test/waf/bundle.sh
 	test/waf/crs-regression.sh
 	PROXY=proxy/target/waf/debug/gw-proxy test/local/run.sh
+
+# What the WAF's rules deny of recorded requests, legitimate ones and
+# attacks, against test/waf/score.json. Downloads 1.2 GB the first time.
+waf-score:
+	test/waf/score.py
 
 # Container images for one platform, tagged $(IMAGE_PREFIX)krust-gateway-controller:$(TAG)
 # and $(IMAGE_PREFIX)krust-gateway-proxy:$(TAG). Nothing is pushed; releases
