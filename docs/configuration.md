@@ -141,9 +141,16 @@ spec:
       trialPeriod: 1h    # the default; 0s: no trial
 ```
 
-The project publishes no bundles yet: you make and host your own. Any web
-server will do, and the proxies must be able to reach it. From a checkout
-of this repository:
+The project signs its own bundles, with the Core Rule Set that `main` pins
+and rules against new CVEs (`build/waf-rules`):
+
+- `url`: `https://github.com/vanchonlee/krust-gateway/releases/download/waf-rules/waf.bundle`
+- `publicKeys`: what `build/waf-rules.pub` holds. While that file is not
+  there, none has been published yet.
+
+Whoever can push to `main` there decides what your WAF lets through. To
+decide it yourself, make and host your own. Any web server will do, and the
+proxies must be able to reach it. From a checkout of this repository:
 
 ```sh
 make build crs                                  # bin/gw-waf-bundle and build/crs

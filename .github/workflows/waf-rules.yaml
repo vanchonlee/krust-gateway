@@ -1,0 +1,75 @@
+# Signs the WAF's rules and publishes them for proxies that fetch bundles
+# (docs/design/waf-bundles.md), as an asset of the GitHub release
+# "waf-rules": the Core Rule Set build/fetch-crs.sh pins and the rules in
+# build/waf-rules. Runs when either changes on main; run it by hand with
+# "urgent" for rules that proxies should not try out first.
+#
+# The key is made by build/waf-rules-key.sh. Without it nothing is published.
+name: waf-rules
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - build/fetch-crs.sh
+      - build/waf-rules/*.conf
+      - build/waf-rules.pub
+  workflow_dispatch:
+    inputs:
+      urgent:
+        description: Proxies put the rules in force at once, without a trial
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# One after the other: proxies refuse a bundle older than the one they have.
+concurrency:
+  group: waf-rules
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    # Holds the key, for main only.
+    environment: waf-rules
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # What main has now, not when this run was queued.
+          ref: main
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: controller/go.mod
+          cache: false
+      - run: build/fetch-crs.sh
+      - id: sign
+        env:
+          WAF_RULES_KEY: ${{ secrets.WAF_RULES_KEY }}
+          URGENT: ${{ inputs.urgent || false }}
+        run: |
+          if [[ -z $WAF_RULES_KEY || ! -f build/waf-rules.pub ]]; then
+            echo "::warning::No signing key: run build/waf-rules-key.sh. Nothing was published."
+            exit 0
+          fi
+          go -C controller build -o "$RUNNER_TEMP/gw-waf-bundle" ./cmd/gw-waf-bundle
+          (umask 077; printf '%s\n' "$WAF_RULES_KEY" >"$RUNNER_TEMP/waf.key")
+          add=()
+          shopt -s nullglob
+          for f in build/waf-rules/*.conf; do add+=(-add "$f"); done
+          "$RUNNER_TEMP/gw-waf-bundle" sign -key "$RUNNER_TEMP/waf.key" -rules build/crs "${add[@]}" "-urgent=$URGENT" \
+            -version "$(cat build/crs/VERSION)-$GITHUB_RUN_NUMBER" -out "$RUNNER_TEMP/waf.bundle"
+          # With the key proxies trust, not only the one that signed it.
+          "$RUNNER_TEMP/gw-waf-bundle" verify -key "$(cat build/waf-rules.pub)" "$RUNNER_TEMP/waf.bundle"
+          echo "signed=true" >>"$GITHUB_OUTPUT"
+      - if: steps.sign.outputs.signed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # A prerelease: never the repository's latest release.
+          gh release view waf-rules >/dev/null 2>&1 || gh release create waf-rules --prerelease --latest=false \
+            --target main --title "WAF rules" --notes "Signed WAF rules that proxies fetch by themselves. See docs/configuration.md."
+          gh release upload waf-rules "$RUNNER_TEMP/waf.bundle" --clobber

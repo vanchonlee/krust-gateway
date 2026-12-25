@@ -18,7 +18,8 @@ Added (experimental):
   for an hour next to the old ones, with the differences logged and
   counted; an urgent bundle skips that. A bundle that is not signed by one
   of your keys, is older than the rules in use or whose rules do not work
-  is refused. `gw-waf-bundle` makes the keys and the bundles
+  is refused. A workflow signs and publishes the project's own bundles, and
+  `gw-waf-bundle` makes the keys and the bundles for others
   ([configuration](docs/configuration.md#rules-updated-without-a-restart)).
 
 ## v0.7.0 (2026-12-24)

@@ -1,6 +1,6 @@
 # Design: WAF rules updated while the proxy runs
 
-Status: experimental. The project does not publish bundles yet.
+Status: experimental.
 
 ## Goal
 
@@ -107,6 +107,21 @@ The last bundle in force is kept in the pod's `emptyDir`, and a restarted
 container starts with it (its signature is checked again). A new pod waits
 up to 5 seconds for its first fetch, then starts with the image's rules: a
 server of bundles that is down does not stop the gateway from scaling.
+
+## The project's bundles
+
+`.github/workflows/waf-rules.yaml` signs the pinned Core Rule Set and the
+rules in `build/waf-rules` when either changes on `main`, and uploads the
+bundle to the GitHub release `waf-rules`, a prerelease whose address stays
+the same. GitHub signs rather than a person with a key at home, so that a
+new Core Rule Set or CVE rule goes out when its pull request is merged.
+
+What that costs: whoever can push to `main` can sign rules. The key is a
+secret of the GitHub environment `waf-rules`, which only workflows on `main`
+get, so a branch or a fork cannot. `build/waf-rules-key.sh` sets it up.
+
+While an upload replaces the last bundle its address answers 404 for a
+moment; proxies that ask then keep their rules and ask again.
 
 ## What it does not do
 
