@@ -81,7 +81,8 @@ check "the rules in force decide meanwhile" 403 "$(code "$cve")"
 check "the difference is counted" yes "$(until_is 15 yes some 'gw_waf_trial_requests_total{result="no_longer_denied"}')"
 check "requests with the same verdict too" yes "$(until_is 15 yes some 'gw_waf_trial_requests_total{result="same"}')"
 check "in force after the trial" 200 "$(until_is $((TRIAL + 4)) 200 code "$cve")"
-check "metrics: no trial any more" none "$(version trial)"
+# As above: the route can have its new rules before the last policy does.
+check "metrics: no trial any more" none "$(until_is 30 none version trial)"
 
 refused() { # description, reason in the log
   check "$1" yes "$(until_is 15 yes bash -c "grep -q 'rule bundle refused.*$2' '$tmp/proxy.log' && echo yes")"
